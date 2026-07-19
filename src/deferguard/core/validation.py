@@ -208,6 +208,65 @@ class MonotonicityCheckResult:
     message: str = ""
 
 
+def _tie_safe_bin_indices(sorted_signals: np.ndarray, n_bins: int) -> list[np.ndarray]:
+    """Equal-frequency bin indices, adjusted so no bin boundary falls
+    inside a run of identical signal values.
+
+    ``np.array_split`` alone (the naive equal-frequency split) can place a
+    boundary in the middle of a block of tied signal values. When that
+    happens, the two resulting bins have the exact same signal value but
+    can still have genuinely different empirical error rates (different
+    examples, different luck) -- and ``check_monotonicity``'s pairwise
+    Fisher exact test would flag that as a "significant local reversal",
+    even though there is no real ordinal signal difference between the two
+    bins for any threshold to act on. This is not hypothetical: it is
+    exactly what happened validating this library against real local
+    models (see docs/real_world_validation.md's "Harder-benchmark
+    validation" section) -- a coarse, K-sample self-consistency signal
+    produces heavy ties at the ceiling value, and two arbitrary halves of
+    that tied block (split only by each example's incidental position in
+    the input array) had real, different error rates purely because one
+    half happened to contain more of a specific hard question category.
+
+    Fix, chosen over the alternative of just excluding tied-boundary pairs
+    from the reversal test: **re-bin so no boundary ever splits a tied
+    run**, rather than binning first and then patching the test.
+    Excluding-from-the-test was considered and rejected because it leaves
+    the reported ``bin_signal_means``/``bin_error_rates`` internally
+    inconsistent (two bins claiming the same signal mean, as if they were
+    meaningfully different sub-ranges) even when the pairwise test between
+    them is suppressed -- re-binning keeps every reported bin honestly
+    representing a genuinely distinct portion of the signal range.
+
+    Mechanism: start from ``np.array_split``'s exact boundaries (so
+    behavior for signals with no ties -- the common case for continuous
+    signals like logprob-derived confidence -- is unchanged bit-for-bit),
+    then push any boundary that lands inside a tied run forward to the end
+    of that run. This can *reduce* the number of bins below the requested
+    ``n_bins`` (a tied run spanning what would have been multiple bins
+    collapses them into one -- there is no legitimate split point inside
+    it), but never increases it and never splits a tie.
+    """
+    n = len(sorted_signals)
+    raw_boundaries = [0]
+    for chunk in np.array_split(np.arange(n), n_bins):
+        raw_boundaries.append(raw_boundaries[-1] + len(chunk))
+
+    fixed_boundaries = [0]
+    for b in raw_boundaries[1:-1]:
+        while b < n and sorted_signals[b - 1] == sorted_signals[b]:
+            b += 1
+        if b > fixed_boundaries[-1]:
+            fixed_boundaries.append(b)
+    fixed_boundaries.append(n)
+    fixed_boundaries = sorted(set(fixed_boundaries))
+
+    return [
+        np.arange(fixed_boundaries[i], fixed_boundaries[i + 1])
+        for i in range(len(fixed_boundaries) - 1)
+    ]
+
+
 def check_monotonicity(
     signals: np.ndarray,
     correct: np.ndarray,
@@ -225,15 +284,19 @@ def check_monotonicity(
        statistically significant (p < ``p_threshold``). This catches
        globally anti-correlated or uncorrelated signals.
     2. **Binned local trend**: examples are split into ``n_bins``
-       equal-frequency bins ordered by signal, and for every adjacent pair
-       of bins, a one-sided Fisher exact test asks whether the
-       *higher*-signal bin has a *significantly higher* error rate than
-       the bin below it (a "significant inversion"). ``is_monotonic``
-       requires zero significant inversions. This catches signals that
-       are correlated on average but locally non-monotone (e.g. reversed
-       in one sub-range) -- exactly the failure mode the project spec
-       calls out as the hardest, most important part of this project for
-       LLM-judge-style scores.
+       equal-frequency bins ordered by signal (see ``_tie_safe_bin_indices``
+       for why "equal-frequency" is adjusted so no bin boundary ever
+       splits a run of identical signal values -- important for coarse or
+       discrete signals like low-K self-consistency or a discrete judge
+       score, where many examples legitimately share one signal value),
+       and for every adjacent pair of bins, a one-sided Fisher exact test
+       asks whether the *higher*-signal bin has a *significantly higher*
+       error rate than the bin below it (a "significant inversion").
+       ``is_monotonic`` requires zero significant inversions. This catches
+       signals that are correlated on average but locally non-monotone
+       (e.g. reversed in one sub-range) -- exactly the failure mode the
+       project spec calls out as the hardest, most important part of this
+       project for LLM-judge-style scores.
 
        Testing significance per pair (rather than a fixed fraction of
        *numerically* inverted bins) matters in practice: bin-level error
@@ -279,7 +342,7 @@ def check_monotonicity(
     order = np.argsort(signals, kind="stable")
     sorted_signals = signals[order]
     sorted_correct = correct[order]
-    bin_indices = np.array_split(np.arange(n), n_bins)
+    bin_indices = _tie_safe_bin_indices(sorted_signals, n_bins)
 
     bin_signal_means = []
     bin_error_rates = []

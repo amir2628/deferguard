@@ -5,6 +5,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed — core.validation.check_monotonicity false-positive local reversal on tied signal values
+- `check_monotonicity` could flag a false-positive "significant local
+  reversal" when a bin boundary split a group of tied signal values --
+  discovered via real-model validation against `qwen2.5:7b` and
+  `gemma3:4b` (see docs/real_world_validation.md's "Harder-benchmark
+  validation" section). With a coarse or discrete signal (e.g. low-`K`
+  self-consistency), many examples can legitimately share one signal
+  value; the previous strict equal-frequency binning didn't account for
+  this and could split that tied block across a bin boundary, producing
+  two bins with the *same* signal value but different real error rates --
+  which the pairwise reversal test then flagged as a reversal despite
+  there being no actual ordinal signal difference for any threshold to
+  act on. Recomputing both affected models' actual persisted run data
+  through the fixed function: both flip from `is_monotonic=False` to
+  `is_monotonic=True` (`significant_inversions` 1 -> 0 for both) -- the
+  original "not monotonic" verdict for these two models was the bug, not
+  a real property of their signals.
+- Fix: `_tie_safe_bin_indices` (`core/validation.py`) re-bins around tied
+  signal values so a bin boundary never splits a run of identical signal
+  values -- merging what would have been multiple bins into one where
+  necessary, rather than the previous strict equal-frequency split.
+  Behavior for continuous, tie-free signals (the common case, e.g.
+  logprob-derived confidence) is unchanged. Design reasoning (including
+  why re-binning was chosen over excluding tied-boundary pairs from the
+  reversal test) documented in the function's docstring.
+- Tests: `tests/unit/test_validation.py::TestCheckMonotonicity` gained a
+  by-construction regression test reproducing the exact discovered
+  mechanism (confirmed to falsely trip the old naive binning at
+  Fisher-exact p=0.013, confirmed fixed) and a paired positive control
+  proving the fix doesn't suppress genuine local reversals, only
+  tied-value false positives. Confirmed the existing negative-control
+  suite (`tests/coverage_validation/synthetic/test_negative_controls.py::TestBrokenMonotonicity`,
+  which uses a continuous, tie-free synthetic reversal) is unaffected.
+
 ### Added — Phase 2 (pluggable signal adapters + ConformGuard interoperability)
 - `signals.LogprobSignal` -- length-normalized sequence probability
   (`exp(mean(logprobs))`) from token or total log-probabilities.

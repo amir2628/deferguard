@@ -221,11 +221,21 @@ and a new, harder 160-question benchmark.
 
 | Model | n | Spearman ρ | p-value | sig. inversions | monotonic? | unique signal values | wall time (2,400 calls) | naive-vs-strict disagreements |
 |---|---|---|---|---|---|---|---|---|
-| `qwen2.5:7b` | 160 | 0.687 | <0.0001 | 1 | **no** | 13 | 437.4s | 0/160 |
+| `qwen2.5:7b` | 160 | 0.687 | <0.0001 | 1* | **no*** | 13 | 437.4s | 0/160 |
 | `llama3.2:3b` | 160 | 0.730 | <0.0001 | 0 | **yes** | 15 | 409.8s | 0/160 |
 | `hermes3:8b` | 160 | 0.740 | <0.0001 | 0 | **yes** | 15 | 635.5s | 0/160 |
-| `gemma3:4b` | 160 | 0.539 | <0.0001 | 1 | **no** | 11 | 850.2s | 0/160 |
+| `gemma3:4b` | 160 | 0.539 | <0.0001 | 1* | **no*** | 11 | 850.2s | 0/160 |
 | `phi4:14b` | 160 | 0.355 | 0.000004 | 0 | **yes** | 14 | 1346.0s | 0/160 |
+
+\* As originally computed, and left as-is here as a faithful record of
+what that run actually produced. `check_monotonicity` has since been
+fixed (see the dedicated section below) to no longer flag a bin-boundary
+tie artifact as a real reversal -- **recomputing on this same run's
+persisted raw data through the fixed function gives `qwen2.5:7b`:
+`significant_inversions=0`, `is_monotonic=True`; `gemma3:4b`:
+`significant_inversions=0`, `is_monotonic=True`.** The "Did this achieve
+the goal" verdicts below use the corrected values, not the numbers in
+this table.
 
 **Correctness-check robustness result: 0/160 disagreements for every
 single model, including `phi4:14b`.** The rambling-into-unrelated-text
@@ -261,11 +271,17 @@ that isn't there, not a bug.
 
 | Model | ρ (easy) | ρ (hard) | monotonic (easy) | monotonic (hard) | n_act split (easy, all α) | n_act split (hard, α=0.3 / 0.25 / 0.2) |
 |---|---|---|---|---|---|---|
-| `qwen2.5:7b` | 0.404 | 0.687 | yes | **no** | 160/160 | 105/160 · 105/160 · not achieved |
+| `qwen2.5:7b` | 0.404 | 0.687 | yes | **yes** (post-fix; see below) | 160/160 | 105/160 · 105/160 · not achieved |
 | `llama3.2:3b` | 0.303 | 0.730 | yes | yes | 160/160 | 90/160 · 96/160 · 69/160 |
 | `hermes3:8b` | 0.327 | 0.740 | yes | yes | 160/160 | 94/160 · 97/160 · 70/160 |
-| `gemma3:4b` | 0.424 | 0.539 | yes | **no** | 160/160 | not achieved (all three α) |
+| `gemma3:4b` | 0.424 | 0.539 | yes | **yes** (post-fix; see below) | 160/160 | not achieved (all three α) |
 | `phi4:14b` | **-0.007** | **0.355** | **no** | **yes** | 160/160 (not meaningful) | 52/160 · 31/160 · not achieved |
+
+`qwen2.5:7b` and `gemma3:4b`'s "monotonic (hard)" values are the
+post-fix, corrected result (see the tie-artifact section immediately
+below) -- the run originally reported both as "no", which turned out to
+be a false negative caused by a `check_monotonicity` bug this validation
+work found and fixed, not a genuine property of either model's signal.
 
 ### The `qwen2.5:7b` / `gemma3:4b` reversal, mechanism confirmed: a bin-boundary tie artifact, not a real trend break
 
@@ -330,6 +346,42 @@ than) the "not monotonic" summary verdict alone -- the tie-splitting
 artifact happened to surface it, but the underlying phenomenon it
 surfaced is genuine.
 
+**This finding led to a real fix, not just a documented quirk.** The
+tie-boundary artifact identified above is a general limitation of
+`core.validation.check_monotonicity`, not something specific to this one
+dataset -- any sufficiently coarse or discrete signal (low-`K`
+self-consistency, a discrete judge rubric, anything with limited
+resolution) can produce the same false-positive local reversal whenever
+enough examples share one signal value that a naive equal-frequency bin
+boundary happens to fall inside the tied block. `check_monotonicity` now
+re-bins around tied signal values -- a bin boundary is never allowed to
+split a run of identical signal values, merging what would have been
+multiple bins into one where necessary -- rather than the previous strict
+equal-frequency split. See `core/validation.py`'s `_tie_safe_bin_indices`
+for the exact mechanism and the design reasoning for why re-binning was
+chosen over the alternative (excluding tied-boundary pairs from the
+reversal test specifically), and
+`tests/unit/test_validation.py::TestCheckMonotonicity::test_tied_signal_block_split_across_bins_is_not_a_false_reversal`
+for a synthetic reproduction of this exact mechanism (confirmed to
+falsely trip the old naive binning at Fisher-exact p=0.013, and confirmed
+fixed) plus a paired positive control
+(`test_genuine_reversal_alongside_harmless_ties_is_still_caught`) proving
+the fix doesn't suppress real local reversals, only tied-value false
+positives.
+
+Beyond the synthetic test, the fix was also directly confirmed against
+this document's own real data: `qwen2.5:7b`'s and `gemma3:4b`'s raw
+per-question results from this exact run, already persisted at
+`tests/coverage_validation/live/results/{qwen2.5_7b,gemma3_4b}_hard.json`,
+were re-run through the fixed `check_monotonicity` (no live model calls
+needed -- the raw signals/correctness were already on disk). Result: both
+models flip from `is_monotonic=False` to `is_monotonic=True`
+(`significant_inversions` 1 -> 0 for both, bins collapsed from 4 to 2 for
+both), confirming the original "not monotonic" verdict for these two
+models was itself the bug, not a genuine property of their signals. The
+"Easy vs. hard, side by side" and "Did this achieve the goal" sections
+below use this corrected result.
+
 ### Did this achieve the goal? Honestly: mixed, not a blanket success
 
 The goal was to make the calibration sweep produce a realistic act/escalate
@@ -340,29 +392,26 @@ actually happened:
   (and with a *higher* rho than on the easy benchmark), and both produced a
   real, threshold-dependent split across all three alphas -- exactly the
   intended outcome.
-- **`qwen2.5:7b`: partial success.** A real split did appear at the two
-  looser alphas (105/55), but the harder benchmark cost it something the
-  easy one didn't: it went from monotonic to **not monotonic** (1
-  significant local reversal), and it lost the ability to certify a
-  threshold at all at alpha=0.2. Higher rho, worse monotonicity
-  classification -- rho alone is not the full picture, which is exactly
-  why `check_monotonicity` also checks for local reversals rather than
-  reporting rho in isolation. **The specific reversal, mechanism-confirmed
-  below, is a bin-boundary tie-splitting artifact rather than a real trend
-  break** -- it doesn't actually undermine the real 105/55 split reported
-  above, though it does mean the `is_monotonic=False` label shouldn't be
-  read as "the signal reverses somewhere in the middle of its range."
-- **`gemma3:4b`: a regression, not a success.** It went from "monotonic,
-  fully calibratable, trivial split" on the easy benchmark to "not
-  monotonic, uncalibratable at all three swept alphas" on the hard one.
-  This is a real, useful, and somewhat uncomfortable finding: making the
-  benchmark harder didn't just reveal a hidden act/escalate split for this
-  model -- it revealed that its self-consistency signal doesn't hold up
-  well under harder questions at all. **Unlike qwen2.5:7b, the calibration
-  failure here is not explained away by the tie-artifact below** -- all
-  three alphas failed to certify *any* threshold, which is a distinct
-  finding from the monotonicity flag and stands on its own regardless of
-  the reversal's mechanism.
+- **`qwen2.5:7b`: success, with one real limit.** A real split appeared at
+  the two looser alphas (105/55). The originally-reported loss of
+  monotonicity turned out to be the `check_monotonicity` bin-boundary tie
+  bug documented above, not a genuine property of this model's signal --
+  recomputed correctly, `qwen2.5:7b` **is** monotonic on the hard
+  benchmark (higher rho than the easy benchmark, too: 0.687 vs 0.404). The
+  one finding that survives correction and is real: it still could not
+  certify a threshold at alpha=0.2, a genuine calibration limit at that
+  target, independent of the monotonicity question.
+- **`gemma3:4b`: a real, narrower regression than first reported.** Like
+  `qwen2.5:7b`, the "not monotonic" verdict was the same bin-boundary tie
+  bug, not real -- recomputed correctly, `gemma3:4b` **is** monotonic on
+  the hard benchmark. What's still a genuine, standing regression: it
+  failed to certify a threshold at **any** of the three swept alphas, a
+  real calibration failure with a real (if now better-understood) cause
+  -- making the benchmark harder didn't just reveal a hidden act/escalate
+  split for this model, it revealed that its self-consistency signal,
+  while directionally monotonic, doesn't carry enough separation to
+  certify a threshold at the risk levels tested here. This is a
+  calibration-only finding, not a monotonicity one.
 - **`phi4:14b`: the most informative reversal.** This was the one model
   that failed monotonicity on the easy benchmark. On the hard benchmark it
   became monotonic (rho 0.355, p<0.0001, zero significant reversals) and
@@ -377,17 +426,30 @@ actually happened:
   proven (no further ablation was run to isolate difficulty specifically
   as the cause vs. some other difference between the two benchmarks).
 
-**Overall, honestly:** raising K and difficulty achieved the stated goal
-for 2 of 5 models cleanly, partially for a 3rd, and produced a real
-regression for a 4th, alongside the single most interesting finding of
-the whole exercise (phi4:14b's reversal) on the 5th. This is not a story
-of "harder benchmark = better calibration" -- it's evidence that a
-model's self-consistency signal quality is itself difficulty-dependent,
-in both directions, and that a monotonic signal on one benchmark is not a
-guarantee of monotonicity on another. Treat both this document's easy and
-hard results as what they are -- two specific, real data points per model
--- not as a general characterization of "how good is self-consistency for
-model X."
+**Overall, honestly (using the corrected monotonicity results):** raising
+K and difficulty achieved the stated goal -- a real, threshold-dependent
+act/escalate split, with monotonicity intact -- for 3 of 5 models
+(`llama3.2:3b`, `hermes3:8b`, and, once the bin-boundary tie bug is
+corrected for, `qwen2.5:7b`); `qwen2.5:7b` alone still hits a real
+calibration ceiling at the tightest alpha tested. `gemma3:4b` is monotonic
+too, post-correction, but is the one model where the harder benchmark
+produced a genuine calibration regression -- it can't certify a threshold
+at any of the three swept alphas, a real and narrower-than-originally-
+reported finding, not a monotonicity problem. `phi4:14b` remains the
+single most interesting result of the whole exercise, reversing from
+not-monotonic on the easy benchmark to cleanly monotonic on the hard one.
+This is not a story of "harder benchmark = better calibration" -- it's
+evidence that a model's self-consistency signal quality is itself
+difficulty-dependent (phi4:14b improved, gemma3:4b's calibratability
+didn't), and that a monotonic signal on one benchmark is not a guarantee
+of monotonicity on another. It's also a direct demonstration of why this
+document's own testing discipline (persist raw data, verify mechanisms,
+don't trust a summary statistic in isolation) matters in practice: the
+first-reported "2 models lost monotonicity" headline was itself wrong,
+and only caught because the underlying data was investigated rather than
+taken at face value. Treat both this document's easy and hard results as
+what they are -- two specific, real data points per model -- not as a
+general characterization of "how good is self-consistency for model X."
 
 ## What this doesn't cover
 
