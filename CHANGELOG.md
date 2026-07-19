@@ -36,3 +36,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   union bound), but needlessly conservative -- mean escalation rate at
   `alpha=0.05` dropped from 92.3% to 43.0% on the coverage suite's
   well-separated benchmark once fixed. See `docs/architecture.md`.
+- Test suite: audited every test in `tests/unit`, `tests/property`,
+  `tests/coverage_validation/synthetic`, `tests/integration`, and
+  `tests/coverage_validation/live` for assertions that re-derive an
+  "expected" value by mirroring the algorithmic strategy of the code under
+  test rather than an independent source -- the exact pattern that let the
+  `select_threshold` bug above hide inside its own property test. Found and
+  fixed three instances (all in `tests/unit/test_risk_control.py`,
+  `tests/unit/test_validation.py`, and `tests/property/test_coverage_property.py`;
+  none had actually let a bug through, but all were structurally capable of
+  it -- demonstrated concretely for the `recommend_alpha` case by injecting
+  a broken implementation and confirming the old test still passed).
+  `tests/integration/test_cli.py` and
+  `tests/coverage_validation/live/test_real_model_qa.py` audited clean. See
+  `docs/architecture.md`.

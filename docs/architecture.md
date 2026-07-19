@@ -135,6 +135,82 @@ the property that was written ("does the code match this specific search strateg
 was quietly the wrong one, not the property that was intended ("does the code match
 the documented largest-act-set strategy"). It was corrected alongside the fix.
 
+### A pattern behind both bugs: oracles that mirror the code they check
+
+The "first passing candidate" bug above was caught by a human reading the code and
+constructing a concrete counter-example, not by the test suite — and when the fix
+landed, it turned out `test_largest_passing_grid_candidate_is_selected`'s own
+reference implementation had independently reproduced the *exact same* "stop at first
+passing" bug, because that reference implementation was written by mirroring
+`select_threshold`'s search strategy rather than deriving the expected answer from
+somewhere else. A test built that way can only ever confirm "the code does what the
+code does" — it is structurally incapable of catching a bug that lives in the shared
+strategy, no matter how many hypothesis-generated inputs it runs.
+
+That prompted a deliberate audit pass over every test in `tests/unit`,
+`tests/property`, `tests/coverage_validation/synthetic`, `tests/integration`, and
+`tests/coverage_validation/live` (seven files, one at a time), asking of each
+assertion: is the expected value hand-derived, drawn from an external closed form, or
+computed by an independent method — or does it re-implement the same algorithmic
+strategy, or call the same formula, as the code under test? Three more instances of
+the pattern turned up, none as severe as the original (none had let an actual bug
+through), but all structurally capable of doing so:
+
+- `tests/unit/test_risk_control.py`'s `test_alpha_0_4_selects_largest_passing_candidate_not_first`
+  computed its expected Clopper-Pearson bound via a live call to the same
+  `scipy.stats.beta.ppf` formula `select_threshold` calls. A parameterization bug in
+  that call (swapped success/failure counts, a wrong `+1`/`-k_act` offset) would have
+  produced the same wrong number on both sides. Fixed by hardcoding the literal
+  constants instead, independently cross-checked via bisection on `scipy.stats.binom.cdf`
+  (a different code path implementing the same well-known identity) before being
+  pinned down.
+- `tests/unit/test_validation.py`'s `TestRecommendAlpha` round-trip test only checked
+  that `recommend_alpha`'s output was *feasible*
+  (`derive_minimum_n(alpha) <= n`) — which is tautological, since `recommend_alpha`'s
+  own bisection search uses that exact inequality as its stopping condition. This was
+  demonstrated concretely, not just argued: a `recommend_alpha` that ignores `n`
+  entirely and always returns `0.99` passes that check for every `n` in the test's
+  list. Fixed by comparing against an independent linear-scan search over the same
+  `derive_minimum_n` oracle — a structurally different search algorithm from
+  bisection, which does disagree with a broken bisection even though both
+  necessarily call the same underlying specification function (there is no
+  alternative ground truth for "the inverse of `derive_minimum_n`" other than
+  `derive_minimum_n` itself; what has to be independent is *how* it's searched, not
+  *that* it's referenced).
+- `tests/property/test_coverage_property.py`'s grid-candidate-selection test (the one
+  discussed above) still duplicated production's `scipy.stats.beta.ppf` call for the
+  per-candidate bound even after its selection logic was corrected. Fixed the same way
+  as the first case: an independent binomial-CDF bisection in place of the mirrored
+  `beta.ppf` call. That test's grid *construction* (which candidate act-set sizes to
+  try) is still intentionally mirrored from production and documented as such in the
+  test's own docstring — it is an arbitrary, documented tuning choice
+  (`N_GRID_POINTS`), not a fact with an independent source of truth to verify against,
+  and it is separately exercised by `test_risk_control.py`'s hand-computed fixture
+  tests (which hardcode expected thresholds that only match if the grid construction
+  itself is correct for a concrete case).
+
+`tests/integration/test_cli.py` and `tests/coverage_validation/live/test_real_model_qa.py`
+were also audited and came back clean: their checks either reflect the test's own
+input parameters back (record counts the test itself wrote, config values the test
+itself passed on the command line), check exit codes and output-text shape, or rely on
+statistical behavior already independently validated elsewhere (e.g. "a well-separated
+signal should let `check` pass, a shifted one should make it fail" mirrors the
+negative-control pattern from `test_negative_controls.py` without recomputing any
+numeric threshold). Nothing in either file re-derives an expected value by
+re-implementing part of `core/`.
+
+The general lesson, not just the specific fixes: a test that imports the module under
+test and then re-implements a piece of its logic to compute "what the answer should
+be" is not testing correctness, it's testing self-consistency, and self-consistency
+holds even when both copies are wrong. The check the spec asks for — "does the code
+match a closed-form value, an externally-known formula, or a fact derivable some other
+way" — is what actually catches this class of bug, which is why the coverage-validation
+suite's use of *analytic* ground truth from a *known* synthetic generative process
+(`tests/coverage_validation/synthetic/test_known_distribution.py`'s
+`_true_selective_risk`, computed by direct integration of the process the test itself
+constructed, with zero reference to anything in `core/`) was already the right pattern
+and didn't need to change.
+
 ### The minimum-n guard
 
 `derive_minimum_n(alpha)` computes the smallest calibration-set size for which the
