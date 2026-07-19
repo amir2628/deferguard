@@ -37,13 +37,14 @@ signal before trusting a threshold derived from it.
   context matches the query. Useful as a proxy for "does the model actually have the
   information it needs."
 - **Ensemble agreement**: the fraction of independent agents/models that agree, or the
-  average of their individual confidence scores (see `examples/multi_agent_ensemble.py`
-  for the manual-signal version of this; a dedicated `EnsembleVoteSignal` helper using
-  linear opinion pooling lands in Phase 2).
-- **A ConformGuard `ToolCallGuard` score**, if you're already using ConformGuard for
+  linear-opinion-pool aggregate of their individual verbalized probabilities via
+  `signals.EnsembleVoteSignal` (see `examples/multi_agent_ensemble.py` and
+  [`docs/signals_and_integrations.md`](signals_and_integrations.md)).
+- **A ConformGuard decision score**, if you're already using ConformGuard for
   tool-call accept/abstain decisions — DeferGuard's `decide()` accepts a plain float,
-  so this pipes in directly today; a documented adapter lands in Phase 2 (see
-  `integrations/`).
+  and `integrations.conformguard_adapter` converts a ConformGuard `WrapResult` /
+  `MultiCheckWrapResult` directly (see
+  [`docs/signals_and_integrations.md`](signals_and_integrations.md)).
 
 ## Common pitfalls
 
