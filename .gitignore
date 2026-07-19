@@ -57,6 +57,10 @@ coverage.xml
 /scratch/
 /tmp/
 
+# Raw per-question data persisted by live-tier tests (regenerable from a
+# re-run against real models; not meant to live in version control)
+tests/coverage_validation/live/results/
+
 # Environment secrets
 .env
 .env.*

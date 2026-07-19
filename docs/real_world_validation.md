@@ -267,6 +267,69 @@ that isn't there, not a bug.
 | `gemma3:4b` | 0.424 | 0.539 | yes | **no** | 160/160 | not achieved (all three α) |
 | `phi4:14b` | **-0.007** | **0.355** | **no** | **yes** | 160/160 (not meaningful) | 52/160 · 31/160 · not achieved |
 
+### The `qwen2.5:7b` / `gemma3:4b` reversal, mechanism confirmed: a bin-boundary tie artifact, not a real trend break
+
+Both models' `significant_inversions=1` was initially reported without the
+underlying per-bin data -- the test only printed summary statistics, and
+the raw per-question data was discarded once the pytest process exited.
+`check_monotonicity` (`core/validation.py`) computes `bin_signal_means`
+and `bin_error_rates` internally but the original test run never printed
+them. This was a real gap: a follow-up question about *why* the reversal
+happened could not be answered from anything on disk, and needed a
+**targeted re-run** (just these 2 models, ~22 min) with the test file
+instrumented to print the full per-bin breakdown and persist raw
+per-question data to `tests/coverage_validation/live/results/*.json`
+(git-ignored, regenerable) -- now a standing practice for this file (see
+its module docstring) so this gap can't recur silently.
+
+With that data in hand, the mechanism is unambiguous for both models.
+`check_monotonicity` splits n=160 into 4 equal-frequency bins of 40 via a
+stable sort on signal value. For both `qwen2.5:7b` and `gemma3:4b`, **bins
+2 and 3 -- the exact pair the significant-inversion test flagged -- are
+each composed of 40 examples that all have `signal=1.0`** (confirmed
+directly against the persisted raw data, not inferred):
+
+| Model | bin 2 (all signal=1.0) | bin 3 (all signal=1.0) |
+|---|---|---|
+| `qwen2.5:7b` | error_rate=0.025 (1/40 wrong) | error_rate=0.225 (9/40 wrong) |
+| `gemma3:4b` | error_rate=0.025 (1/40 wrong) | error_rate=0.625 (25/40 wrong) |
+
+Since both bins have the *identical* signal value, there is no ordinal
+signal difference between them for a threshold-based decision to act on --
+a threshold anywhere near 1.0 treats every example in both bins
+identically. The "reversal" the Fisher exact test detects is comparing two
+arbitrary sub-groups of the same tied value, split purely by each
+example's position in the benchmark's question list (general →
+capitals → elements → arithmetic), which is what the stable sort falls
+back to for ties. **Verdict: this is a bin-boundary tie-splitting
+artifact, not a real local trend break in the confidence signal.**
+
+That said, the *reason* the two arbitrary halves have different real error
+rates isn't noise, and is worth reporting in its own right. Pulling the
+actual wrong questions from each bin (persisted raw data,
+`tests/coverage_validation/live/results/`):
+
+- `qwen2.5:7b` bin 2's one wrong answer: a capital ("What is the capital
+  of Cameroon?"). Bin 3's nine wrong answers: **all nine** are two-step
+  arithmetic-hard questions (e.g. `(34 + 34) * 4`, `268 + 3 * 4`).
+- `gemma3:4b` bin 2's one wrong answer: the same Cameroon capital question.
+  Bin 3's twenty-five wrong answers: **all twenty-five** are two-step
+  arithmetic-hard questions.
+
+So the real, substantive finding underneath the artifact: both models
+reach **full (15/15) self-consistency while being wrong** disproportionately
+on the multi-step arithmetic-hard questions -- they aren't wavering or
+uncertain on these, they confidently and consistently compute the *same
+wrong number* every single sample. Self-consistency as a signal is blind
+to this specific failure mode (a systematic computational error, not
+genuine uncertainty) by construction -- agreement-based signals only catch
+cases where the model's own answers vary, and a reliably-wrong arithmetic
+procedure produces zero variance. This is a real, useful characterization
+of self-consistency's blind spot, distinct from (and more informative
+than) the "not monotonic" summary verdict alone -- the tie-splitting
+artifact happened to surface it, but the underlying phenomenon it
+surfaced is genuine.
+
 ### Did this achieve the goal? Honestly: mixed, not a blanket success
 
 The goal was to make the calibration sweep produce a realistic act/escalate
@@ -284,14 +347,22 @@ actually happened:
   threshold at all at alpha=0.2. Higher rho, worse monotonicity
   classification -- rho alone is not the full picture, which is exactly
   why `check_monotonicity` also checks for local reversals rather than
-  reporting rho in isolation.
+  reporting rho in isolation. **The specific reversal, mechanism-confirmed
+  below, is a bin-boundary tie-splitting artifact rather than a real trend
+  break** -- it doesn't actually undermine the real 105/55 split reported
+  above, though it does mean the `is_monotonic=False` label shouldn't be
+  read as "the signal reverses somewhere in the middle of its range."
 - **`gemma3:4b`: a regression, not a success.** It went from "monotonic,
   fully calibratable, trivial split" on the easy benchmark to "not
   monotonic, uncalibratable at all three swept alphas" on the hard one.
   This is a real, useful, and somewhat uncomfortable finding: making the
   benchmark harder didn't just reveal a hidden act/escalate split for this
   model -- it revealed that its self-consistency signal doesn't hold up
-  well under harder questions at all.
+  well under harder questions at all. **Unlike qwen2.5:7b, the calibration
+  failure here is not explained away by the tie-artifact below** -- all
+  three alphas failed to certify *any* threshold, which is a distinct
+  finding from the monotonicity flag and stands on its own regardless of
+  the reversal's mechanism.
 - **`phi4:14b`: the most informative reversal.** This was the one model
   that failed monotonicity on the easy benchmark. On the hard benchmark it
   became monotonic (rho 0.355, p<0.0001, zero significant reversals) and

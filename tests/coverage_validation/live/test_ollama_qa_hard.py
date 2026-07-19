@@ -49,6 +49,23 @@ actually answered correctly. This file uses a word-boundary match instead
 result alongside the strict one for every question, purely to measure and
 report how often they would have disagreed -- see the
 ``[correctness-check robustness]`` line in each model's output.
+
+**Standing practice: persist raw per-question data, don't just print
+summary stats.** An earlier round of this run only printed aggregate
+``check_monotonicity`` output (rho, p-value, ``significant_inversions``,
+``is_monotonic``) and discarded the raw per-question ``(signal, correct)``
+pairs and the per-bin arrays (``bin_signal_means``, ``bin_error_rates``)
+once the pytest process exited -- when a follow-up question needed the
+per-bin mechanism behind a reported reversal, that data turned out to be
+unrecoverable without a full re-run against the live models. To avoid
+repeating that, every run of this file now writes each model's raw
+per-question results (question, expected answer, signal, strict/naive
+correctness) to ``tests/coverage_validation/live/results/<model>_hard.json``
+(git-ignored -- regenerable raw data, not meant to live in version
+control) via ``_save_raw_results``, and prints the full per-bin breakdown
+(signal means, error rates, and raw bin composition/tie structure) rather
+than only the summary numbers. Any future live-tier test file should do
+the same.
 """
 
 from __future__ import annotations
@@ -59,6 +76,7 @@ import re
 import urllib.error
 import urllib.request
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -253,6 +271,71 @@ def _run_benchmark(model: str) -> list[tuple[float, bool, bool]]:
     ]
 
 
+_RESULTS_DIR = Path(__file__).parent / "results"
+
+
+def _save_raw_results(model: str, results: list[tuple[float, bool, bool]]) -> None:
+    """Persist raw per-question data -- see the module docstring's
+    "Standing practice" section for why this exists. Git-ignored on
+    purpose: this is regenerable raw data from a live run, not something
+    that belongs in version control."""
+    _RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "question": question,
+            "expected_answer": answer,
+            "signal": signal,
+            "correct_strict": correct_strict,
+            "correct_naive": correct_naive,
+        }
+        for (question, answer), (signal, correct_strict, correct_naive) in zip(
+            QA_BENCHMARK_HARD, results
+        )
+    ]
+    out_path = _RESULTS_DIR / f"{model.replace(':', '_')}_hard.json"
+    with open(out_path, "w") as f:
+        json.dump({"model": model, "k": SAMPLES_PER_QUESTION, "records": records}, f, indent=2)
+
+
+def _bin_composition(signals, correct, n_bins: int):
+    """Independently replicates check_monotonicity's exact binning
+    (core/validation.py: stable argsort by signal, then np.array_split
+    into n_bins equal-frequency chunks) so the printed bin composition is
+    provably the same binning the monotonicity check itself used, not a
+    second, possibly-divergent binning scheme. Returns, per bin: the
+    signal value counts (to see tie structure at bin boundaries), n_wrong,
+    n_total, signal mean, and error rate -- the last two should exactly
+    match check_monotonicity's own bin_signal_means/bin_error_rates,
+    cross-checked at the print site below as a consistency guard."""
+    import numpy as np
+
+    signals = np.asarray(signals, dtype=float)
+    correct = np.asarray(correct, dtype=float)
+    n = len(signals)
+    order = np.argsort(signals, kind="stable")
+    sorted_signals = signals[order]
+    sorted_correct = correct[order]
+    bin_indices = np.array_split(np.arange(n), n_bins)
+
+    bins = []
+    for idx in bin_indices:
+        if len(idx) == 0:
+            continue
+        bin_signals = sorted_signals[idx]
+        bin_correct = sorted_correct[idx]
+        value_counts = Counter(round(float(v), 4) for v in bin_signals)
+        bins.append(
+            {
+                "n_total": len(idx),
+                "n_wrong": int((1.0 - bin_correct).sum()),
+                "signal_mean": float(bin_signals.mean()),
+                "error_rate": float((1.0 - bin_correct).mean()),
+                "signal_value_counts": dict(sorted(value_counts.items())),
+            }
+        )
+    return bins
+
+
 @pytest.fixture(scope="module")
 def ollama_ready() -> None:
     if not _ollama_reachable():
@@ -280,6 +363,8 @@ class TestOllamaModelSelfConsistencyHard:
         results = _run_benchmark(model)
         elapsed = time.monotonic() - t0
 
+        _save_raw_results(model, results)
+
         signals = np.array([s for s, _, _ in results])
         correct_strict = np.array([c for _, c, _ in results])
         n_disagree = sum(1 for _, cs, cn in results if cs != cn)
@@ -302,6 +387,21 @@ class TestOllamaModelSelfConsistencyHard:
         print(f"[monotonicity message] {mono.message}")
         if caught:
             print(f"[monotonicity warning fired] {caught[0].message}")
+
+        print(f"[monotonicity bin_signal_means] {[round(x, 4) for x in mono.bin_signal_means]}")
+        print(f"[monotonicity bin_error_rates] {[round(x, 4) for x in mono.bin_error_rates]}")
+        bins = _bin_composition(signals, correct_strict, mono.n_bins)
+        for i, b in enumerate(bins):
+            consistent = (
+                abs(b["signal_mean"] - mono.bin_signal_means[i]) < 1e-9
+                and abs(b["error_rate"] - mono.bin_error_rates[i]) < 1e-9
+            )
+            print(
+                f"[bin {i}] n_total={b['n_total']} n_wrong={b['n_wrong']} "
+                f"signal_mean={b['signal_mean']:.4f} error_rate={b['error_rate']:.4f} "
+                f"(matches check_monotonicity internal bin: {consistent}) "
+                f"signal_value_counts={b['signal_value_counts']}"
+            )
 
         examples = [
             CalibrationExample(signal=float(s), correct=bool(c)) for s, c in zip(signals, correct_strict)
