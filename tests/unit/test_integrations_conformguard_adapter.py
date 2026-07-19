@@ -28,6 +28,7 @@ class makes it a repeatable, checked-in test rather than a one-off.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -89,18 +90,14 @@ class TestNoRuntimeConformguardDependency:
         """Regression test for the design decision documented in
         conformguard_adapter.py: this module must import fine (and its
         functions must work) with no 'conformguard' package installed at
-        all -- confirmed here by checking it's genuinely absent from
-        sys.modules and import machinery, not just "happens to not be
-        imported in this particular test run"."""
-        import sys
-
-        assert "conformguard" not in sys.modules or True  # see note below
-        # Note: we can't assert conformguard is UNinstalled in the dev/CI
-        # environment (it may be installed for other reasons, e.g. by a
-        # developer testing integration locally) -- what we can and do
-        # assert is that deferguard.integrations imports and its functions
-        # work using only stand-in objects, with no explicit `import
-        # conformguard` anywhere in the adapter module's runtime code path.
+        all. We deliberately do NOT assert 'conformguard' is absent from
+        sys.modules -- it may legitimately be installed for other reasons
+        in a dev/CI environment (e.g. a developer testing integration
+        locally, or another test module importing it), and that has no
+        bearing on whether *this* module has a hard runtime dependency on
+        it. What we can and do assert is static: there is no unguarded,
+        always-executed `import conformguard` anywhere in the adapter
+        module's own source."""
         import inspect
 
         import deferguard.integrations.conformguard_adapter as mod
@@ -121,42 +118,82 @@ class TestNoRuntimeConformguardDependency:
 class TestAgainstRealConformGuard:
     """Exercises the real conformguard package's actual classes, skipped
     if it isn't installed (it's an optional extra, deferguard[conformguard],
-    not a dev dependency -- see pyproject.toml)."""
+    not a dev dependency -- see pyproject.toml).
+
+    Both tests below round-trip through conformguard's actual public API
+    (calibrate()/wrap() and calibrate_multi_check()/decide_multi_check())
+    rather than constructing a WrapResult/MultiCheckWrapResult directly via
+    its pydantic constructor. Constructing the model directly only proves
+    the adapter reads the field names *I* chose to set -- it says nothing
+    about whether those are the field names conformguard's own calibration
+    machinery actually populates on an object it produces itself. Both
+    functions require at least conformguard's own `hard_minimum_size`
+    (100, as of the version this was verified against -- see
+    conformguard.core.calibration.calibrate's and
+    conformguard.core.multi_check.calibrate_multi_check's default
+    `hard_minimum_size` parameter) real calibration examples, so both use
+    150 for comfortable margin.
+    """
+
+    N_CALIBRATION = 150  # comfortably above conformguard's hard_minimum_size=100
+
+    @staticmethod
+    def _calibration_data(conformguard: Any) -> list[tuple[Any, bool]]:
+        ToolCallContext = conformguard.ToolCallContext
+        return [
+            (ToolCallContext(tool_name="search", args={"query": "x" * (i % 40 + 1)}), True)
+            for i in range(TestAgainstRealConformGuard.N_CALIBRATION)
+        ]
 
     def test_from_wrap_result_against_real_class(self) -> None:
         conformguard = pytest.importorskip("conformguard")
-        WrapResult = conformguard.WrapResult
-        Decision = conformguard.Decision
-        GuaranteeStatement = conformguard.GuaranteeStatement
 
-        guarantee = GuaranteeStatement.model_construct()
-        result = WrapResult(
-            tool_name="search",
-            decision=Decision.ACCEPT,
-            score=0.81,
-            threshold=0.5,
-            scorer_name="my_scorer",
-            scorer_errored=False,
-            scorer_error=None,
-            guarantee=guarantee,
+        def query_length_score(context: Any) -> float:
+            return min(len(context.args["query"]) / 50.0, 1.0)
+
+        calibrator = conformguard.calibrate(
+            scorer=query_length_score,
+            calibration_data=self._calibration_data(conformguard),
+            alpha=0.2,
+            labeling_source=conformguard.LabelingSource.DETERMINISTIC,
         )
-        assert from_wrap_result(result) == pytest.approx(0.81)
-        assert to_signal(result) == pytest.approx(0.81)
+
+        def search(query: str) -> list[str]:
+            return ["result"]
+
+        wrapped_search = conformguard.wrap(
+            search,
+            calibrator=calibrator,
+            on_abstain="escalate",
+            context_builder=lambda **kwargs: conformguard.ToolCallContext(
+                tool_name="search", args=kwargs
+            ),
+        )
+        result = wrapped_search(query="weather in Berlin and some padding text")
+
+        assert from_wrap_result(result) == pytest.approx(result.score)
+        assert to_signal(result) == pytest.approx(result.score)
 
     def test_from_multi_check_result_against_real_class(self) -> None:
         conformguard = pytest.importorskip("conformguard")
-        MultiCheckWrapResult = conformguard.MultiCheckWrapResult
-        Decision = conformguard.Decision
-        MultiCheckGuaranteeStatement = conformguard.MultiCheckGuaranteeStatement
+        from conformguard.core.multi_check import calibrate_multi_check, decide_multi_check
 
-        guarantee = MultiCheckGuaranteeStatement.model_construct()
-        result = MultiCheckWrapResult(
-            tool_name="search",
-            decision=Decision.ABSTAIN,
-            max_score=0.64,
-            threshold=0.5,
-            checks=(),
-            guarantee=guarantee,
+        def scorer_a(context: Any) -> float:
+            return min(len(context.args.get("query", "")) / 50.0, 1.0)
+
+        def scorer_b(context: Any) -> float:
+            return 1.0 if context.args.get("query", "").strip() else 0.0
+
+        calibrator = calibrate_multi_check(
+            [scorer_a, scorer_b],
+            calibration_data=self._calibration_data(conformguard),
+            alpha=0.2,
+            labeling_source=conformguard.LabelingSource.DETERMINISTIC,
         )
-        assert from_multi_check_result(result) == pytest.approx(0.64)
-        assert to_signal(result) == pytest.approx(0.64)
+        context = conformguard.ToolCallContext(
+            tool_name="search", args={"query": "weather in Berlin and some padding text"}
+        )
+        result = decide_multi_check(calibrator, context)
+
+        assert from_multi_check_result(result) == pytest.approx(result.max_score)
+        assert to_signal(result) == pytest.approx(result.max_score)

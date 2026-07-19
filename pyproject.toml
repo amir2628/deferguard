@@ -36,14 +36,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# signals: intentionally empty. LogprobSignal/JudgeScoreSignal/EnsembleVoteSignal
-# (see src/deferguard/signals/) are pure transforms over values the caller
-# already has (logprobs, a judge score, agents' verbalized probabilities) --
-# none of them call a model API, so none need anthropic/openai. This extra
-# name is reserved for future signal-EXTRACTION helpers (calling a model
-# directly to produce a signal, not yet built) rather than removed, so a
-# `pip install deferguard[signals]` a caller already wrote for that future
-# feature doesn't break; it currently installs nothing beyond core.
+# signals: intentionally empty. This is a final, deliberate decision, not a
+# placeholder -- please read this before "fixing" it by adding anthropic/openai.
+# LogprobSignal/JudgeScoreSignal/EnsembleVoteSignal (see src/deferguard/signals/)
+# are pure transforms over values the caller already has (logprobs, a judge
+# score, agents' verbalized probabilities) -- none of them call a model API, so
+# none need anthropic/openai, and adding those SDKs here would force a heavy,
+# unused install on every deferguard[signals] user for no functional benefit.
+# The extra name is kept (rather than removed) as a reserved slot for a
+# genuinely different, not-yet-built future feature: signal-EXTRACTION helpers
+# that call a model directly to produce a signal. If and when that feature is
+# built, ITS dependencies belong here; until then, this stays empty on purpose.
 signals = []
 conformguard = ["conformguard>=0.2"]
 dev = [

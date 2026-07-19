@@ -41,11 +41,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   per-decision ID, ground-truth correlation is documented as the caller's
   responsibility rather than silently assumed away.
 - `deferguard[conformguard]` extra installs the real `conformguard`
-  package. `deferguard[signals]` is intentionally empty -- the signal
-  adapters above are pure computation over values the caller already has,
-  none of them call a model API, so none need `anthropic`/`openai`; the
-  extra name is reserved for future signal-*extraction* helpers rather
-  than removed.
+  package. `deferguard[signals]` is intentionally empty -- **a final,
+  deliberate decision, not a placeholder** (see the comment directly above
+  `signals = []` in `pyproject.toml`, which says so explicitly for anyone
+  tempted to "fix" it later): the signal adapters above are pure
+  computation over values the caller already has, none of them call a
+  model API, so none need `anthropic`/`openai`, and adding those SDKs here
+  would force a heavy, functionally-unused install on every
+  `deferguard[signals]` user. The extra name itself is kept (not removed)
+  as a reserved slot for a genuinely different, not-yet-built future
+  feature -- signal-*extraction* helpers that call a model directly to
+  produce a signal -- whose dependencies belong here if and when that
+  feature is actually built.
 - Docs: `docs/signals_and_integrations.md` (Phase 2 API reference).
   `docs/choosing_a_confidence_signal.md` updated to point at it instead of
   its earlier "lands in Phase 2" placeholders.
@@ -56,6 +63,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `check_drift`'s p-value against `scipy.stats.binomtest`), each explicitly
   reasoned about per this project's own testing discipline (see the Phase 1
   "Fixed" entry below) rather than assumed sufficient.
+
+### Fixed — Phase 2 pre-merge review
+- `tests/unit/test_integrations_conformguard_adapter.py`: removed a
+  vacuous assertion (`assert "conformguard" not in sys.modules or True`,
+  which is `True` regardless of the left operand and therefore checked
+  nothing) that had been left in front of the real check in
+  `TestNoRuntimeConformguardDependency`; the source-inspection loop
+  immediately after it was already doing the actual work and needed no
+  assertion before it.
+- Closed a gap flagged in the Phase 2 acceptance checklist:
+  `test_from_multi_check_result_against_real_class` (and, it turned out,
+  `test_from_wrap_result_against_real_class`, which had the same gap even
+  though the original checklist described it as already round-tripped)
+  constructed a `WrapResult`/`MultiCheckWrapResult` directly via its
+  pydantic constructor instead of actually calling conformguard's
+  `calibrate()`/`wrap()` and `calibrate_multi_check()`/`decide_multi_check()`.
+  Both now round-trip through the real API (150 calibration examples each,
+  comfortably above conformguard's own `hard_minimum_size=100`), confirmed
+  to still skip cleanly without `conformguard` installed and to pass when
+  it is.
 
 ### Added — Phase 1 (core calibration engine + single-signal decisions)
 - `Calibrator` implementing a Bonferroni-corrected, simultaneous
