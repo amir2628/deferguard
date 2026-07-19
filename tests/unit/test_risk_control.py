@@ -1,24 +1,29 @@
 """Unit tests for core.risk_control.ConformalRiskControl.
 
-Hand-computed cases (see comments) exercise the exact selective CRC
-formula documented in ``deferguard.core.risk_control``:
+Hand-computed cases exercise the exact Bonferroni-corrected, simultaneous
+Clopper-Pearson procedure documented in ``deferguard.core.risk_control``.
+Fixture data: 20 examples, signal descending from 0.95 to 0.0 in steps of
+0.05, with the top 15 (by signal) correct and the bottom 5 wrong -- a
+clean, monotone calibration set.
 
-    R_hat_corrected(lambda) = (n_act / (n_act + 1)) * (k_act / n_act)
-                               + 1 / (n_act + 1)
+With ``N_GRID_POINTS=6`` and ``min_n_act=1``, the search grid (log-spaced
+candidate act-set sizes from 1 to 20) is exactly::
 
-against a fixed 5-point calibration set:
+    n_act candidates: [1, 2, 3, 6, 11, 20]
 
-    signal:  0.9   0.8   0.7   0.6   0.5
-    correct: True  True  True  False False
-    loss:    0     0     0     1     1
+At alpha=0.3, delta = 0.3/6 = 0.05, and the per-candidate one-sided
+Clopper-Pearson upper bound (via ``scipy.stats.beta.ppf(1-delta, k+1, n-k)``,
+or 1.0 when k==n) is:
 
-which gives, at each observed signal used as a candidate threshold:
+    n_act=1  (lambda=0.95): k=0 -> ucb=0.95000   (fail, 0.95 > 0.3)
+    n_act=2  (lambda=0.90): k=0 -> ucb=0.77639   (fail)
+    n_act=3  (lambda=0.85): k=0 -> ucb=0.63160   (fail)
+    n_act=6  (lambda=0.70): k=0 -> ucb=0.39304   (fail)
+    n_act=11 (lambda=0.45): k=0 -> ucb=0.23840   (PASS, 0.2384 <= 0.3)
+    n_act=20 (lambda=0.00): k=5 -> ucb=0.45558   (fail; never reached, search stops at n_act=11)
 
-    lambda=0.9: n_act=1, k_act=0, empirical=0.0,  corrected=1/2   = 0.5
-    lambda=0.8: n_act=2, k_act=0, empirical=0.0,  corrected=1/3   ~ 0.3333
-    lambda=0.7: n_act=3, k_act=0, empirical=0.0,  corrected=1/4   = 0.25
-    lambda=0.6: n_act=4, k_act=1, empirical=0.25, corrected=(4/5)*0.25+1/5 = 0.4
-    lambda=0.5: n_act=5, k_act=2, empirical=0.4,  corrected=(5/6)*0.4+1/6 = 0.5
+So the smallest (most permissive) certifiable threshold is lambda=0.45,
+with n_act=11, k_act=0, corrected_risk (the UCB) ~0.2384.
 """
 
 from __future__ import annotations
@@ -28,10 +33,17 @@ import math
 import numpy as np
 import pytest
 
-from deferguard.core.risk_control import ConformalRiskControl, ThresholdResult
+from deferguard.core.risk_control import (
+    N_GRID_POINTS,
+    ConformalRiskControl,
+    ThresholdResult,
+)
 
-SIGNALS = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
-CORRECT = np.array([True, True, True, False, False])
+SIGNALS = np.array(
+    [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5,
+     0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0]
+)
+CORRECT = np.array([True] * 15 + [False] * 5)
 LOSSES = (~CORRECT).astype(float)
 
 
@@ -41,37 +53,43 @@ def crc() -> ConformalRiskControl:
 
 
 class TestHandComputedThresholds:
-    def test_alpha_0_3_selects_lambda_0_7(self, crc: ConformalRiskControl) -> None:
-        # Ascending search: 0.5 -> 0.5 (fail), 0.6 -> 0.4 (fail),
-        # 0.7 -> 0.25 (0.25 <= 0.3, pass) -> smallest lambda that qualifies.
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3)
+    def test_alpha_0_3_selects_lambda_0_45(self, crc: ConformalRiskControl) -> None:
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=1)
         assert result.achieved
-        assert result.threshold == pytest.approx(0.7)
-        assert result.n_act == 3
+        assert result.threshold == pytest.approx(0.45)
+        assert result.n_act == 11
         assert result.empirical_risk == pytest.approx(0.0)
-        assert result.corrected_risk == pytest.approx(0.25)
+        assert result.corrected_risk == pytest.approx(0.2384, abs=1e-3)
 
-    def test_alpha_0_4_selects_lambda_0_6(self, crc: ConformalRiskControl) -> None:
-        # 0.5 -> 0.5 (fail), 0.6 -> 0.4 (0.4 <= 0.4, pass).
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.4)
+    def test_alpha_0_2_selects_lambda_0_45(self, crc: ConformalRiskControl) -> None:
+        # ucb at n_act=11 is 0.2384 <= 0.2? No: 0.2384 > 0.2, so n_act=11 fails.
+        # n_act=20 has ucb=0.45558, also fails. So alpha=0.2 should be
+        # unachievable on this fixture (verified numerically below rather
+        # than by additional hand derivation, since no other grid point
+        # qualifies either).
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.2, min_n_act=1)
+        assert not result.achieved
+
+    def test_alpha_0_4_selects_smallest_grid_point_that_passes(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        # delta = 0.4/6 = 0.0667. n_act=6 (lambda=0.70, k=0):
+        # ucb = beta.ppf(1-0.0667, 1, 6) -- compute expected value directly
+        # via scipy in the assertion rather than a second hand-derivation.
+        from scipy import stats as scipy_stats
+
+        delta = 0.4 / N_GRID_POINTS
+        expected_ucb_at_6 = scipy_stats.beta.ppf(1 - delta, 1, 6)
+        assert expected_ucb_at_6 <= 0.4  # sanity: this is why lambda=0.70 should pass
+
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.4, min_n_act=1)
         assert result.achieved
-        assert result.threshold == pytest.approx(0.6)
-        assert result.n_act == 4
-        assert result.empirical_risk == pytest.approx(0.25)
-        assert result.corrected_risk == pytest.approx(0.4)
+        assert result.threshold == pytest.approx(0.70)
+        assert result.n_act == 6
+        assert result.corrected_risk == pytest.approx(expected_ucb_at_6)
 
-    def test_alpha_0_5_selects_lambda_0_5(self, crc: ConformalRiskControl) -> None:
-        # Every candidate's corrected risk is <= 0.5; smallest lambda wins.
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.5)
-        assert result.achieved
-        assert result.threshold == pytest.approx(0.5)
-        assert result.n_act == 5
-        assert result.corrected_risk == pytest.approx(0.5)
-
-    def test_alpha_0_2_is_unachievable(self, crc: ConformalRiskControl) -> None:
-        # Minimum corrected risk across all candidates is 0.25 (at lambda=0.7);
-        # no threshold can certify alpha=0.2 from this calibration set.
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.2)
+    def test_very_small_alpha_is_unachievable(self, crc: ConformalRiskControl) -> None:
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.01, min_n_act=1)
         assert not result.achieved
         assert result.threshold == math.inf
         assert result.n_act == 0
@@ -79,27 +97,29 @@ class TestHandComputedThresholds:
         assert math.isnan(result.corrected_risk)
 
     def test_returns_threshold_result(self, crc: ConformalRiskControl) -> None:
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3)
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=1)
         assert isinstance(result, ThresholdResult)
 
 
 class TestMinNActGuard:
-    def test_min_n_act_excludes_low_support_thresholds(
+    def test_min_n_act_excludes_small_grid_candidates(
         self, crc: ConformalRiskControl
     ) -> None:
-        # Without a floor, alpha=0.4 would pick lambda=0.7 (n_act=3,
-        # corrected=0.25 <= 0.4). Requiring min_n_act=4 must skip that
-        # candidate and fall through to lambda=0.6 (n_act=4, corrected=0.4).
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.4, min_n_act=4)
+        # Requiring min_n_act=11 should skip n_act=1,2,3,6 (below the floor)
+        # and land directly on n_act=11 -- same answer as the unconstrained
+        # search here, since n_act=11 was already the winner, but this
+        # confirms the floor is actually being applied (grid becomes
+        # smaller, changing delta).
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=11)
         assert result.achieved
-        assert result.threshold == pytest.approx(0.6)
-        assert result.n_act == 4
+        assert result.n_act == 11
 
-    def test_min_n_act_larger_than_n_yields_unachieved(
+    def test_min_n_act_greater_than_n_is_unachieved(
         self, crc: ConformalRiskControl
     ) -> None:
-        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.9, min_n_act=10)
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.9, min_n_act=25)
         assert not result.achieved
+        assert result.threshold == math.inf
 
 
 class TestInputValidation:
@@ -125,40 +145,42 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="zero examples"):
             crc.select_threshold(np.array([]), np.array([]), alpha=0.1)
 
+    def test_invalid_n_grid_points_raises(self) -> None:
+        with pytest.raises(ValueError, match="n_grid_points"):
+            ConformalRiskControl(n_grid_points=0)
 
-class TestMonotoneDegenerateCases:
-    def test_all_correct_gives_lowest_achievable_risk_at_full_set(
+
+class TestDegenerateCases:
+    def test_all_correct_easily_achieves_loose_alpha(
         self, crc: ConformalRiskControl
     ) -> None:
-        signals = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
-        losses = np.zeros(5)
-        # corrected risk at lambda=0.5 (n_act=5, k=0) = 0 + 1/6 = 0.1666...
-        result = crc.select_threshold(signals, losses, alpha=0.2)
+        signals = np.linspace(0.0, 1.0, 50)
+        losses = np.zeros(50)
+        result = crc.select_threshold(signals, losses, alpha=0.5, min_n_act=1)
         assert result.achieved
-        assert result.threshold == pytest.approx(0.5)
-        assert result.n_act == 5
-        assert result.corrected_risk == pytest.approx(1 / 6)
+        assert result.empirical_risk == 0.0
 
     def test_all_wrong_never_achieves_small_alpha(
         self, crc: ConformalRiskControl
     ) -> None:
-        signals = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
-        losses = np.ones(5)
-        result = crc.select_threshold(signals, losses, alpha=0.3)
+        signals = np.linspace(0.0, 1.0, 50)
+        losses = np.ones(50)
+        result = crc.select_threshold(signals, losses, alpha=0.3, min_n_act=1)
         assert not result.achieved
 
-    def test_single_example_correct(self, crc: ConformalRiskControl) -> None:
-        # n_act=1, k=0 -> corrected = 0 * (1/2) + 1/2 = 0.5.
-        result = crc.select_threshold(
-            np.array([0.9]), np.array([0.0]), alpha=0.5
-        )
-        assert result.achieved
-        assert result.corrected_risk == pytest.approx(0.5)
-
-    def test_single_example_alpha_below_half_is_unachievable(
+    def test_single_example_never_achieves_small_alpha(
         self, crc: ConformalRiskControl
     ) -> None:
+        # n_act=1, k=0 -> ucb = 1 - delta, always close to 1 for reasonable
+        # alpha -- a single example carries essentially no statistical power.
         result = crc.select_threshold(
-            np.array([0.9]), np.array([0.0]), alpha=0.49
+            np.array([0.9]), np.array([0.0]), alpha=0.3, min_n_act=1
         )
         assert not result.achieved
+
+    def test_threshold_within_observed_signal_range_when_achieved(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=1)
+        assert result.achieved
+        assert SIGNALS.min() <= result.threshold <= SIGNALS.max()

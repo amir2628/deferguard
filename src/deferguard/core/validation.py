@@ -57,69 +57,81 @@ class DistributionShiftWarning(UserWarning):
 
 DEFAULT_SAFETY_MULTIPLIER = 10.0
 """See ``derive_minimum_n`` docstring for the derivation of this constant.
-Empirically checked (not just asserted) in
-``tests/coverage_validation/synthetic/test_known_distribution.py``: at
-this multiplier, the smallest calibration sets the guard admits still show
-empirical coverage tracking the target alpha across all tested alpha
-values, and shrinking it below ~5 measurably starts to undercover on the
-project's synthetic benchmark. See docs/architecture.md for the recorded
-result of that check.
+Empirically checked (not just asserted) via repeated-calibration Monte
+Carlo sweeps (the same technique used in
+``tests/coverage_validation/synthetic/test_known_distribution.py``): at
+this multiplier, calibration sets right at the guard's boundary give
+close to full achievability (the threshold search actually finds a
+certifiable threshold, rather than refusing) for a well-separated
+synthetic signal, across the tested alpha range. See
+``docs/architecture.md`` for the recorded numbers, including the
+much smaller (and wrong) minimum this project shipped with briefly before
+the underlying algorithm in ``core.risk_control`` was corrected -- see
+that module's docstring for what changed and why.
 """
 
 
-def derive_minimum_n(alpha: float, safety_multiplier: float = DEFAULT_SAFETY_MULTIPLIER) -> int:
+def min_n_act_floor(alpha: float, n_grid_points: int | None = None) -> int:
+    """The smallest acted-on set size that could *ever* certify ``alpha``, best case.
+
+    See ``derive_minimum_n`` for the full derivation -- this is the bare
+    theoretical floor (zero observed errors, no safety margin):
+    ``ceil(log(delta) / log(1 - alpha))`` with ``delta = alpha / n_grid_points``.
+    Reused by ``core.calibrator.Calibrator.fit`` to concentrate the
+    threshold-search grid's candidates in the range where success is even
+    possible, instead of wasting grid points on act-set sizes that could
+    never pass regardless of how clean the data is.
+    """
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    if n_grid_points is None:
+        from deferguard.core.risk_control import N_GRID_POINTS as n_grid_points
+    delta = alpha / n_grid_points
+    return math.ceil(math.log(delta) / math.log(1.0 - alpha))
+
+
+def derive_minimum_n(
+    alpha: float,
+    safety_multiplier: float = DEFAULT_SAFETY_MULTIPLIER,
+    n_grid_points: int | None = None,
+) -> int:
     """Derive the minimum calibration-set size for a meaningful guarantee at ``alpha``.
 
     Derivation
     ----------
-    From ``core.risk_control``, the finite-sample-corrected selective risk
-    at a threshold with ``m`` acted-on calibration examples and ``k`` wrong
-    among them is::
+    ``core.risk_control.ConformalRiskControl`` selects a threshold via a
+    Bonferroni-corrected, simultaneous Clopper-Pearson bound over
+    ``n_grid_points`` (default ``core.risk_control.N_GRID_POINTS``)
+    candidate act-set sizes, each tested at confidence level
+    ``1 - alpha/n_grid_points``. For a candidate with ``n_act`` acted-on
+    examples and zero observed errors (the best possible case), the exact
+    one-sided Clopper-Pearson upper bound is
 
-        R_hat_corrected = (m / (m+1)) * (k/m) + 1 / (m+1)
+        UCB_best(n_act) = 1 - delta ** (1 / n_act),   delta = alpha / n_grid_points
 
-    The best case is ``k=0`` (every acted-on example was correct), which
-    gives the *lowest possible* corrected risk achievable with ``m``
-    acted-on examples::
+    (the standard k=0 case of the Beta-quantile identity: solving
+    ``(1-p)**n_act = delta`` for ``p``). For *any* threshold to be
+    certifiable at all, we need at least one grid candidate where even
+    this best case clears the target:
 
-        R_hat_corrected_min(m) = 1 / (m+1)
+        1 - delta ** (1 / n_act) <= alpha
+        n_act >= log(delta) / log(1 - alpha)
 
-    If ``1/(m+1)`` is already close to ``alpha``, the correction term alone
-    consumes most or all of the risk budget, leaving no room to certify any
-    real-world error rate below it -- the "guarantee" degenerates into
-    "we had too little data to say anything, so we said the trivial thing
-    the math allows." To require the correction term leaves genuine
-    headroom, we ask for it to consume at most ``1 / safety_multiplier`` of
-    the alpha budget::
+    Since the acted-on set size can be at most the total calibration size
+    ``n``, requiring ``n`` itself to clear this floor is a *necessary* (not
+    sufficient -- real data has errors, not the zero-error best case)
+    precondition. To leave genuine headroom beyond the bare theoretical
+    floor, the guard multiplies it by ``safety_multiplier``:
 
-        1 / (m + 1) <= alpha / safety_multiplier
-        m >= safety_multiplier / alpha - 1
+        n_min = ceil(safety_multiplier * ceil(log(delta) / log(1 - alpha)))
 
-    Since the acted-on subset size ``m`` can be at most the total
-    calibration size ``n`` (``m == n`` only when nothing is escalated),
-    requiring ``n`` itself to clear this bar is a *necessary* (not
-    sufficient) precondition for any threshold to have a chance at real
-    headroom. We round up to the nearest whole example and use the
-    slightly simpler, slightly more conservative form
-
-        n_min = ceil(1/alpha) * safety_multiplier
-
-    which is >= the tight bound above for every alpha in (0, 1) and
-    ``safety_multiplier`` >= 1, and gives round, easy-to-communicate
-    numbers (e.g. n_min=200 at alpha=0.05, n_min=1000 at alpha=0.01, with
-    the default multiplier of 10).
-
-    ``safety_multiplier`` is the one constant in this derivation that is
-    a judgment call rather than a mathematical necessity -- the spec calls
-    for it to be validated empirically rather than picked by feel, which is
-    what ``tests/coverage_validation/synthetic/test_known_distribution.py``
-    does (see ``DEFAULT_SAFETY_MULTIPLIER``'s docstring for the result).
+    ``safety_multiplier`` is the one constant here that is a judgment call
+    rather than a mathematical necessity -- see ``DEFAULT_SAFETY_MULTIPLIER``
+    for the empirical check behind the default of 10.
     """
-    if not (0.0 < alpha < 1.0):
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
     if safety_multiplier < 1.0:
         raise ValueError(f"safety_multiplier must be >= 1, got {safety_multiplier}")
-    return math.ceil(math.ceil(1.0 / alpha) * safety_multiplier)
+    return math.ceil(safety_multiplier * min_n_act_floor(alpha, n_grid_points))
 
 
 def check_minimum_n(
@@ -127,17 +139,17 @@ def check_minimum_n(
 ) -> None:
     """Raise ``InsufficientCalibrationDataError`` if ``n`` is too small for ``alpha``.
 
-    Also suggests, in the error message, the loosest alpha this many
-    examples *would* support (the inverse of ``derive_minimum_n``), so the
-    caller gets an actionable next step instead of a bare failure.
+    Also suggests, in the error message, the tightest alpha this many
+    examples *would* support (via ``recommend_alpha``), so the caller gets
+    an actionable next step instead of a bare failure.
     """
     n_min = derive_minimum_n(alpha, safety_multiplier)
     if n < n_min:
         tightest_alpha = recommend_alpha(n, safety_multiplier)
         raise InsufficientCalibrationDataError(
             f"Calibration set has n={n} examples, but alpha={alpha} requires "
-            f"at least n={n_min} (derived as ceil(1/alpha) * {safety_multiplier:g}; "
-            "see core.validation.derive_minimum_n for the derivation). "
+            f"at least n={n_min} "
+            "(see core.validation.derive_minimum_n for the derivation). "
             + (
                 f"With n={n} examples, the tightest alpha you can honestly "
                 f"target is approximately {tightest_alpha:.3f}. "
@@ -153,25 +165,27 @@ def recommend_alpha(
 ) -> float | None:
     """Return the tightest (smallest) alpha that ``derive_minimum_n`` admits for ``n`` examples.
 
-    Inverting ``n_min = ceil(1/alpha) * safety_multiplier``: writing
-    ``c = ceil(1/alpha)`` (an integer >= 2, since alpha < 1 forces
-    ``1/alpha > 1``), we need the *largest* admissible ``c`` -- larger
-    ``c`` means smaller (tighter, more stringent) alpha -- subject to
-    ``ceil(c * safety_multiplier) <= n``, i.e. (since ``c`` is an integer)
-    ``c <= n / safety_multiplier``. The largest such integer is
-    ``c_max = floor(n / safety_multiplier)``, and ``alpha = 1 / c_max``
-    satisfies ``ceil(1/alpha) == c_max`` exactly, so it round-trips through
-    ``derive_minimum_n``.
+    ``derive_minimum_n`` has no simple closed-form inverse (it involves a
+    log-ratio and a nested ceiling), so this inverts it numerically: since
+    ``derive_minimum_n(alpha)`` is monotonically decreasing in ``alpha``
+    (a smaller, more stringent target needs more data), a bisection search
+    finds the smallest alpha whose required ``n_min`` is still <= ``n``.
 
-    Returns ``None`` if even the loosest guarantee (``c=2``, roughly
-    alpha up to ~1) isn't supported, i.e. ``n < 2 * safety_multiplier``.
+    Returns ``None`` if even the loosest achievable alpha (as alpha -> 1)
+    still requires more than ``n`` examples.
     """
     if n <= 0:
         return None
-    c_max = math.floor(n / safety_multiplier)
-    if c_max < 2:
+    lo, hi = 1e-6, 1.0 - 1e-9
+    if derive_minimum_n(hi, safety_multiplier) > n:
         return None
-    return 1.0 / c_max
+    for _ in range(60):
+        mid = (lo + hi) / 2.0
+        if derive_minimum_n(mid, safety_multiplier) <= n:
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 # ---------------------------------------------------------------------------

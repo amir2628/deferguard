@@ -56,18 +56,26 @@ def render_guarantee(
     could not certify ``alpha`` from the available data and fell back to
     "escalate everything"), this says so explicitly rather than silently
     printing a number that was never actually certified.
+
+    The guarantee stated here is *training-conditional* (a high-probability
+    statement about this specific calibration), not merely marginal (an
+    average over hypothetical re-calibrations) -- see
+    ``core.risk_control``'s module docstring for why Phase 1 deliberately
+    targets this stronger guarantee type, and what it costs in required
+    calibration-set size.
     """
     calibrated_date = calibrated_at.date().isoformat()
     if achieved:
         return (
-            f"At most {alpha:.1%} of ACT decisions are wrong, {EXCHANGEABILITY_ASSUMPTION_TEXT} "
+            f"With probability at least {1 - alpha:.1%} over this calibration draw, "
+            f"at most {alpha:.1%} of ACT decisions are wrong, {EXCHANGEABILITY_ASSUMPTION_TEXT} "
             f"Calibrated with {method} on n={n_calibration} examples on {calibrated_date}."
         )
     return (
-        f"No threshold in this calibration set could certify that at most {alpha:.1%} of "
-        "ACT decisions would be wrong, even before considering exchangeability. "
-        "DeferGuard is escalating everything rather than presenting an uncertified number. "
-        f"Calibrated with {method} on n={n_calibration} examples on {calibrated_date}. "
-        "Collect more calibration data, raise alpha, or investigate whether the signal is "
-        "actually informative (see the monotonicity check)."
+        f"No threshold in this calibration set could certify (with probability at least "
+        f"{1 - alpha:.1%}) that at most {alpha:.1%} of ACT decisions would be wrong, even "
+        "before considering exchangeability. DeferGuard is escalating everything rather than "
+        f"presenting an uncertified number. Calibrated with {method} on n={n_calibration} "
+        f"examples on {calibrated_date}. Collect more calibration data, raise alpha, or "
+        "investigate whether the signal is actually informative (see the monotonicity check)."
     )

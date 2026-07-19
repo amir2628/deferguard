@@ -22,13 +22,17 @@ from deferguard.core.validation import (
 
 class TestDeriveMinimumN:
     def test_alpha_0_05_default_multiplier(self) -> None:
-        assert derive_minimum_n(0.05) == 200
+        # min_n_act_floor(0.05) = ceil(log(0.05/6) / log(0.95)) = 94; * 10 = 940
+        assert derive_minimum_n(0.05) == 940
 
     def test_alpha_0_01_default_multiplier(self) -> None:
-        assert derive_minimum_n(0.01) == 1000
+        assert derive_minimum_n(0.01) == 6370
 
     def test_alpha_0_1_default_multiplier(self) -> None:
-        assert derive_minimum_n(0.10) == 100
+        assert derive_minimum_n(0.10) == 390
+
+    def test_alpha_0_2_default_multiplier(self) -> None:
+        assert derive_minimum_n(0.20) == 160
 
     def test_smaller_alpha_requires_more_data(self) -> None:
         assert derive_minimum_n(0.01) > derive_minimum_n(0.05) > derive_minimum_n(0.10)
@@ -36,6 +40,13 @@ class TestDeriveMinimumN:
     def test_larger_safety_multiplier_requires_more_data(self) -> None:
         assert derive_minimum_n(0.05, safety_multiplier=20) > derive_minimum_n(
             0.05, safety_multiplier=10
+        )
+
+    def test_more_grid_points_requires_more_data(self) -> None:
+        # More grid points -> smaller per-candidate delta -> a stricter
+        # Clopper-Pearson bound at each candidate -> larger floor.
+        assert derive_minimum_n(0.05, n_grid_points=12) > derive_minimum_n(
+            0.05, n_grid_points=6
         )
 
     def test_invalid_alpha_raises(self) -> None:
@@ -51,18 +62,18 @@ class TestDeriveMinimumN:
 
 class TestCheckMinimumN:
     def test_passes_at_boundary(self) -> None:
-        check_minimum_n(200, 0.05)  # exactly derive_minimum_n(0.05) -> no raise
+        check_minimum_n(940, 0.05)  # exactly derive_minimum_n(0.05) -> no raise
 
     def test_raises_below_boundary(self) -> None:
-        with pytest.raises(InsufficientCalibrationDataError, match="n=199"):
-            check_minimum_n(199, 0.05)
+        with pytest.raises(InsufficientCalibrationDataError, match="n=939"):
+            check_minimum_n(939, 0.05)
 
     def test_error_message_is_actionable(self) -> None:
         with pytest.raises(InsufficientCalibrationDataError) as exc_info:
             check_minimum_n(50, 0.01)
         message = str(exc_info.value)
         assert "50" in message
-        assert "1000" in message  # derive_minimum_n(0.01)
+        assert "6370" in message  # derive_minimum_n(0.01)
         assert "tightest alpha" in message
 
 
@@ -82,8 +93,8 @@ class TestRecommendAlpha:
         assert recommend_alpha(0) is None
 
     def test_known_value(self) -> None:
-        # c_max = floor(200/10) = 20 -> alpha = 1/20 = 0.05
-        assert recommend_alpha(200) == pytest.approx(0.05)
+        alpha = recommend_alpha(940)
+        assert alpha == pytest.approx(0.05, abs=1e-3)
 
 
 class TestCheckMonotonicity:

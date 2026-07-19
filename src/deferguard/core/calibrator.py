@@ -29,6 +29,7 @@ from deferguard.core.validation import (
     check_distribution_shift,
     check_minimum_n,
     check_monotonicity,
+    min_n_act_floor,
 )
 from deferguard.persistence.audit_log import AuditLog
 
@@ -104,17 +105,14 @@ class Calibrator:
 
         monotonicity = check_monotonicity(signals, correct)
 
-        # min_n_act is a small, alpha-independent support floor -- just
-        # enough to rule out a threshold selected from a handful of acted
-        # examples. It is deliberately NOT derive_minimum_n(alpha), which
-        # would double-count: the CRC correction term 1/(n_act+1) in
-        # risk_control.py already penalizes small n_act proportionally to
-        # alpha (any threshold satisfying the corrected-risk bound with
-        # n_act examples already implies n_act >= 1/alpha - 1 in the best
-        # case). Requiring n_act to *additionally* clear the full
-        # derive_minimum_n(alpha) bar stacks two conservative measures and
-        # makes tight alphas unreachable even when the data supports them.
-        min_n_act = max(int(round(self.safety_multiplier)), 1)
+        # Start the threshold-search grid at the bare theoretical floor
+        # (core.validation.min_n_act_floor) -- the smallest act-set size
+        # that could ever certify alpha even with zero observed errors.
+        # This concentrates the search's limited grid points (see
+        # core.risk_control.N_GRID_POINTS) in the range where success is
+        # actually possible, instead of wasting them on act-set sizes that
+        # are hopeless regardless of how clean the data is.
+        min_n_act = min_n_act_floor(self.alpha)
         result = self._risk_control.select_threshold(
             signals, losses, self.alpha, min_n_act=min_n_act
         )

@@ -10,13 +10,19 @@ from deferguard.persistence.audit_log import AuditLog
 from deferguard.persistence.state_store import load_state, save_state
 
 
-def _make_calibration_set(n: int, seed: int = 0) -> list[CalibrationExample]:
+def _make_calibration_set(
+    n: int, seed: int = 0, sharpness: float = 4.0
+) -> list[CalibrationExample]:
+    """Well-separated synthetic signal -- see tests/unit/test_calibrator.py
+    for why a raw uninformative Uniform(0,1) signal needs far more data to
+    achieve a threshold under the Bonferroni-corrected method."""
     rng = np.random.default_rng(seed)
-    true_prob = rng.uniform(0.0, 1.0, n)
+    signal = rng.uniform(0.0, 1.0, n)
+    true_prob = 1.0 - (1.0 - signal) ** sharpness
     correct = rng.uniform(0.0, 1.0, n) < true_prob
     return [
         CalibrationExample(signal=float(s), correct=bool(c))
-        for s, c in zip(true_prob, correct)
+        for s, c in zip(signal, correct)
     ]
 
 
@@ -41,7 +47,7 @@ class TestStateStoreRoundTrip:
 class TestCalibratorSaveLoadRoundTrip:
     def test_round_trip_identical_threshold_and_metadata(self, tmp_path) -> None:
         calibrator = Calibrator(alpha=0.1)
-        calibrator.fit(_make_calibration_set(300))
+        calibrator.fit(_make_calibration_set(500))
         path = tmp_path / "calibration.json"
         calibrator.save(path)
 
@@ -55,7 +61,7 @@ class TestCalibratorSaveLoadRoundTrip:
 
     def test_loaded_calibrator_can_decide(self, tmp_path) -> None:
         calibrator = Calibrator(alpha=0.1)
-        calibrator.fit(_make_calibration_set(300))
+        calibrator.fit(_make_calibration_set(500))
         path = tmp_path / "calibration.json"
         calibrator.save(path)
 
@@ -69,7 +75,7 @@ class TestAuditLog:
         calibrator = Calibrator(
             alpha=0.1, audit_log_path=tmp_path / "audit.jsonl"
         )
-        calibrator.fit(_make_calibration_set(300))
+        calibrator.fit(_make_calibration_set(500))
         calibrator.decide(signal=0.9)
         calibrator.decide(signal=0.1)
 
@@ -88,13 +94,13 @@ class TestAuditLog:
         path = tmp_path / "audit.jsonl"
         AuditLog(path).path.parent.mkdir(parents=True, exist_ok=True)
         calibrator = Calibrator(alpha=0.1, audit_log_path=path)
-        calibrator.fit(_make_calibration_set(300))
+        calibrator.fit(_make_calibration_set(500))
         calibrator.decide(signal=0.9)
 
         # A second calibrator instance logging to the same path appends,
         # doesn't overwrite.
         calibrator2 = Calibrator(alpha=0.1, audit_log_path=path)
-        calibrator2.fit(_make_calibration_set(300, seed=9))
+        calibrator2.fit(_make_calibration_set(500, seed=9))
         calibrator2.decide(signal=0.1)
 
         records = AuditLog(path).read_all()
