@@ -51,9 +51,9 @@ coverage.xml
 *.swp
 *.swo
 
-# Local calibration / audit artifacts produced by running the library
-*.calibration.json
-audit_log.jsonl
+# Local calibration / audit artifacts produced by running the library or examples
+*calibration*.json
+*audit*.jsonl
 /scratch/
 /tmp/
 
