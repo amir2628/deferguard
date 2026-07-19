@@ -115,14 +115,28 @@ class TestCorrectedRiskNeverExceedsAlpha:
         data=signal_loss_arrays(min_size=1, max_size=150),
         alpha=st.floats(min_value=0.001, max_value=0.999, allow_nan=False),
     )
-    def test_earliest_passing_grid_candidate_is_selected(self, data, alpha) -> None:
+    def test_largest_passing_grid_candidate_is_selected(self, data, alpha) -> None:
         """The method searches a small pre-specified grid of candidate
         act-set sizes (ascending n_act == descending lambda), not every
         real-valued threshold -- re-deriving the exact grid it should have
         used (from signals and n alone, ignoring losses, exactly as
-        select_threshold does internally) and checking that no earlier
-        grid candidate also passed catches any accidental skip/off-by-one
-        in the search loop."""
+        select_threshold does internally) and checking that the selected
+        threshold is the one with the LARGEST n_act among all candidates
+        whose UCB passes, not merely *a* passing candidate.
+
+        This is the regression test for a real bug: UCB is not monotone in
+        n_act (more zero/low-error data tightens the Clopper-Pearson bound,
+        but each additional lower-signal point also risks adding an error
+        that loosens it), so a candidate can pass, then fail, then pass
+        again as n_act grows. An earlier version of select_threshold
+        returned on the *first* passing candidate in ascending order --
+        arithmetically valid (any grid point covered by the union bound is
+        individually safe) but needlessly conservative, contradicting the
+        documented design intent ("select the smallest lambda / largest
+        act set whose bound is <= alpha") and escalating far more cases to
+        a human than necessary. This test's reference implementation scans
+        the *entire* grid and keeps the largest-n_act passing candidate,
+        matching what select_threshold is actually supposed to do."""
         signals, losses = data
         result = crc.select_threshold(signals, losses, alpha=alpha, min_n_act=1)
 
@@ -135,6 +149,7 @@ class TestCorrectedRiskNeverExceedsAlpha:
         order = np.argsort(-signals, kind="stable")
         sorted_signals = signals[order]
 
+        best_lam = None
         for n_act_target in candidate_n_acts:
             lam = float(sorted_signals[n_act_target - 1])
             act_mask = signals >= lam
@@ -144,10 +159,13 @@ class TestCorrectedRiskNeverExceedsAlpha:
                 stats.beta.ppf(1 - delta, k_act + 1, n_act - k_act)
             )
             if ucb <= alpha:
-                assert result.achieved
-                assert result.threshold == pytest.approx(lam)
-                return
-        assert not result.achieved
+                best_lam = lam  # ascending n_act -> last passing is the largest
+
+        if best_lam is not None:
+            assert result.achieved
+            assert result.threshold == pytest.approx(best_lam)
+        else:
+            assert not result.achieved
 
 
 class TestStatisticalCoverageAcrossGeneratedProcesses:

@@ -93,6 +93,48 @@ across the tested alpha range in this project's benchmarks. It's a tuning consta
 not a mathematical necessity, and a reasonable target to revisit if real-world usage
 suggests otherwise.
 
+### A second bug: stopping at the first passing grid point, not the best one
+
+Step 3 above ("select the smallest threshold whose bound is `<= alpha`") was correctly
+*stated* from the start, but the first implementation didn't actually do it. The
+search loop iterated the grid in ascending act-set-size order and `return`ed on the
+first candidate whose bound cleared `alpha` — which is the *smallest*, most
+conservative passing act-set, not the *largest* one. Those are opposite selection
+rules, and the code silently implemented the wrong one for as long as Phase 1's
+coverage-validation suite only checked *safety* ("is true risk `<= alpha`") and never
+checked *efficiency* ("did we find the most permissive threshold the data actually
+supports"). A needlessly conservative-but-safe threshold passes every safety check by
+construction, which is exactly why this went unnoticed until it was specifically
+looked for.
+
+The bound is not monotone in act-set size, which is what let this hide: with zero
+observed errors, more data tightens the Clopper-Pearson bound (in the calibration
+set's favor), but each additional lower-signal point also risks adding an error that
+loosens it — so a candidate can pass, then fail, then pass again as the act set grows.
+Concretely, on a 2000-example well-separated calibration set at `alpha=0.1`, both
+`n_act=96` (bound 0.0418) and `n_act=437` (bound 0.0138, tighter *and* larger) passed;
+the buggy version returned the first one it found (96) instead of scanning the rest of
+the grid for a better one (437). The fix scans every grid candidate and keeps the
+largest-act-set passing result rather than returning on the first hit.
+
+This was a real, measured usability problem, not a cosmetic one: on the coverage
+suite's well-separated benchmark, mean escalation rate at `alpha=0.05` was 92.3%
+before the fix and 43.0% after, for the identical guarantee (`P(true risk <= alpha)`
+stayed at 1.000 in both cases across the same trials) — the buggy version was routing
+more than twice as many cases to a human as the calibration actually supported. The
+regression test for this is
+`tests/unit/test_risk_control.py::TestHandComputedThresholds::
+test_alpha_0_4_selects_largest_passing_candidate_not_first` (a hand-computed case with
+two passing grid candidates) and
+`tests/property/test_coverage_property.py::TestCorrectedRiskNeverExceedsAlpha::
+test_largest_passing_grid_candidate_is_selected` (the general property, across
+hypothesis-generated inputs) — the latter's own reference implementation originally
+duplicated the same "first passing" bug, which is *why* it didn't catch this the first
+time around: a property test is only as good as the property it actually checks, and
+the property that was written ("does the code match this specific search strategy")
+was quietly the wrong one, not the property that was intended ("does the code match
+the documented largest-act-set strategy"). It was corrected alongside the fix.
+
 ### The minimum-n guard
 
 `derive_minimum_n(alpha)` computes the smallest calibration-set size for which the

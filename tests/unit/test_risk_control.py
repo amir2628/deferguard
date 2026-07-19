@@ -20,10 +20,32 @@ or 1.0 when k==n) is:
     n_act=3  (lambda=0.85): k=0 -> ucb=0.63160   (fail)
     n_act=6  (lambda=0.70): k=0 -> ucb=0.39304   (fail)
     n_act=11 (lambda=0.45): k=0 -> ucb=0.23840   (PASS, 0.2384 <= 0.3)
-    n_act=20 (lambda=0.00): k=5 -> ucb=0.45558   (fail; never reached, search stops at n_act=11)
+    n_act=20 (lambda=0.00): k=5 -> ucb=0.45558   (fail)
 
-So the smallest (most permissive) certifiable threshold is lambda=0.45,
-with n_act=11, k_act=0, corrected_risk (the UCB) ~0.2384.
+Only one candidate passes here, so the smallest (most permissive)
+certifiable threshold is lambda=0.45, with n_act=11, k_act=0,
+corrected_risk (the UCB) ~0.2384.
+
+At alpha=0.4 (delta = 0.4/6 = 0.06667), TWO candidates pass::
+
+    n_act=1  (lambda=0.95): k=0 -> ucb=0.93333   (fail)
+    n_act=2  (lambda=0.90): k=0 -> ucb=0.74180   (fail)
+    n_act=3  (lambda=0.85): k=0 -> ucb=0.59452   (fail)
+    n_act=6  (lambda=0.70): k=0 -> ucb=0.36323   (PASS, 0.3632 <= 0.4)
+    n_act=11 (lambda=0.45): k=0 -> ucb=0.21822   (PASS, 0.2182 <= 0.4)
+    n_act=20 (lambda=0.00): k=5 -> ucb=0.43943   (fail)
+
+The correct answer is the LARGEST-n_act passing candidate, n_act=11
+(lambda=0.45, ucb=0.2182) -- not n_act=6, even though n_act=6 is
+encountered first while scanning candidates in ascending order. See
+``TestHandComputedThresholds::
+test_alpha_0_4_selects_largest_passing_candidate_not_first`` below: this
+is the regression test for a real bug where ``select_threshold`` returned
+on the first passing candidate instead of scanning the whole grid,
+needlessly escalating far more cases than necessary while remaining
+arithmetically "safe" (any grid point covered by the union bound is
+individually valid, so the bug never violated the coverage guarantee --
+it just made the library less useful than documented).
 """
 
 from __future__ import annotations
@@ -70,23 +92,27 @@ class TestHandComputedThresholds:
         result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.2, min_n_act=1)
         assert not result.achieved
 
-    def test_alpha_0_4_selects_smallest_grid_point_that_passes(
+    def test_alpha_0_4_selects_largest_passing_candidate_not_first(
         self, crc: ConformalRiskControl
     ) -> None:
-        # delta = 0.4/6 = 0.0667. n_act=6 (lambda=0.70, k=0):
-        # ucb = beta.ppf(1-0.0667, 1, 6) -- compute expected value directly
-        # via scipy in the assertion rather than a second hand-derivation.
+        """Regression test: at alpha=0.4, BOTH n_act=6 (lambda=0.70) and
+        n_act=11 (lambda=0.45) pass. select_threshold must return the
+        larger one (n_act=11), not the first one encountered while
+        scanning candidates in ascending order (n_act=6) -- see the module
+        docstring for the concrete bug this catches."""
         from scipy import stats as scipy_stats
 
         delta = 0.4 / N_GRID_POINTS
         expected_ucb_at_6 = scipy_stats.beta.ppf(1 - delta, 1, 6)
-        assert expected_ucb_at_6 <= 0.4  # sanity: this is why lambda=0.70 should pass
+        expected_ucb_at_11 = scipy_stats.beta.ppf(1 - delta, 1, 11)
+        assert expected_ucb_at_6 <= 0.4  # sanity: n_act=6 does pass...
+        assert expected_ucb_at_11 <= 0.4  # ...and so does n_act=11, more tightly
 
         result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.4, min_n_act=1)
         assert result.achieved
-        assert result.threshold == pytest.approx(0.70)
-        assert result.n_act == 6
-        assert result.corrected_risk == pytest.approx(expected_ucb_at_6)
+        assert result.threshold == pytest.approx(0.45)
+        assert result.n_act == 11
+        assert result.corrected_risk == pytest.approx(expected_ucb_at_11)
 
     def test_very_small_alpha_is_unachievable(self, crc: ConformalRiskControl) -> None:
         result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.01, min_n_act=1)
@@ -105,14 +131,17 @@ class TestMinNActGuard:
     def test_min_n_act_excludes_small_grid_candidates(
         self, crc: ConformalRiskControl
     ) -> None:
-        # Requiring min_n_act=11 should skip n_act=1,2,3,6 (below the floor)
-        # and land directly on n_act=11 -- same answer as the unconstrained
-        # search here, since n_act=11 was already the winner, but this
-        # confirms the floor is actually being applied (grid becomes
-        # smaller, changing delta).
+        # Requiring min_n_act=11 changes the grid to [11, 12, 14, 16, 18, 20]
+        # (log-spaced from 11 to 20) and delta = 0.3/6 = 0.05. Candidates
+        # n_act=11,12,14,16 all pass (k_act=0,0,0,1 respectively); n_act=18,20
+        # fail. The largest passing candidate is n_act=16 (lambda=0.20,
+        # k_act=1, ucb~0.2640) -- not n_act=11, confirming both that the
+        # floor is applied (grid changed) AND that the largest-passing
+        # selection rule is used here too.
         result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=11)
         assert result.achieved
-        assert result.n_act == 11
+        assert result.n_act == 16
+        assert result.threshold == pytest.approx(0.20)
 
     def test_min_n_act_greater_than_n_is_unachieved(
         self, crc: ConformalRiskControl

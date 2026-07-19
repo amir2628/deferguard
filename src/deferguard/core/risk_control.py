@@ -242,6 +242,15 @@ class ConformalRiskControl(RiskControlMethod):
         order = np.argsort(-signals, kind="stable")  # descending signal
         sorted_signals = signals[order]
 
+        # UCB is NOT monotone in n_act -- it can pass, fail, then pass again
+        # as n_act grows (more zero/low-error data tightens the bound, but
+        # each additional lower-signal point also risks adding an error that
+        # loosens it). So we cannot stop at the first passing candidate: that
+        # would return the smallest (most conservative) passing act set
+        # instead of the smallest lambda / largest act set the class
+        # docstring promises. Scan every candidate and keep the last (i.e.
+        # largest n_act, since candidate_n_acts is ascending) one that passes.
+        best: ThresholdResult | None = None
         for n_act_target in candidate_n_acts:
             lam = float(sorted_signals[n_act_target - 1])
             act_mask = signals >= lam
@@ -253,13 +262,16 @@ class ConformalRiskControl(RiskControlMethod):
             )
 
             if ucb <= alpha:
-                return ThresholdResult(
+                best = ThresholdResult(
                     threshold=lam,
                     achieved=True,
                     n_act=n_act,
                     empirical_risk=k_act / n_act,
                     corrected_risk=ucb,
                 )
+
+        if best is not None:
+            return best
 
         # No grid candidate certified the target risk: fall back to
         # "escalate everything" (lambda_max = +inf) rather than presenting

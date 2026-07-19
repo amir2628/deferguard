@@ -27,3 +27,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Examples: support-bot escalation, moderation pipeline, multi-agent
   ensemble.
 - Docs: architecture, understanding-the-guarantee, choosing-a-signal.
+
+### Fixed
+- `core/risk_control.py`: `ConformalRiskControl.select_threshold` returned
+  on the first search-grid candidate whose bound cleared `alpha` instead of
+  scanning the full grid for the largest-act-set passing candidate, as
+  documented. Always safe (every grid point is individually valid under the
+  union bound), but needlessly conservative -- mean escalation rate at
+  `alpha=0.05` dropped from 92.3% to 43.0% on the coverage suite's
+  well-separated benchmark once fixed. See `docs/architecture.md`.
