@@ -13,9 +13,9 @@ src/deferguard/
 ├── persistence/
 │   ├── state_store.py      # calibration state save/load (JSON)
 │   └── audit_log.py        # append-only decision log (JSON Lines)
-├── signals/                # Phase 2 — stub package, implemented in Phase 2
-├── integrations/           # Phase 2 — ConformGuard adapter, stub package
-├── telemetry/              # Phase 2/4 — drift monitoring, stub package
+├── signals/                # Phase 2 — LogprobSignal, JudgeScoreSignal, EnsembleVoteSignal
+├── integrations/           # Phase 2 — conformguard_adapter.py
+├── telemetry/              # Phase 2 — drift.py; Phase 4 adds OpenTelemetry export
 └── cli/
     └── main.py              # `deferguard calibrate/check/audit/recommend-alpha`
 ```
@@ -259,5 +259,8 @@ it without a breaking change.
   3's Learn-Then-Test framework — needed once losses become non-monotone or
   multi-objective (cost + accuracy) — can be added as a second implementation without
   breaking `Calibrator`'s public API.
-- `signals/`, `integrations/`, `telemetry/` are stub packages with docstrings
-  describing what lands there in Phase 2, kept empty and dependency-free for now.
+- `signals/`, `integrations/`, `telemetry/` (implemented in Phase 2 — see
+  `docs/signals_and_integrations.md`) stay dependency-free for the base install:
+  none of `LogprobSignal`/`JudgeScoreSignal`/`EnsembleVoteSignal` call a model API,
+  and `conformguard_adapter.py` duck-types rather than importing `conformguard` at
+  runtime. `telemetry/` still has room for Phase 4's OpenTelemetry span export.
