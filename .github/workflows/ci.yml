@@ -43,4 +43,7 @@ jobs:
         run: |
           pip install .
           python -c "import deferguard; print(deferguard.__version__)"
-          pip freeze | grep -viE "torch|tensorflow|transformers" && exit 1 || true
+          if pip freeze | grep -iE "torch|tensorflow|transformers|sentence-transformers"; then
+            echo "Forbidden ML dependency found"
+            exit 1
+          fi
