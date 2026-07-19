@@ -77,13 +77,48 @@ class TestCheckMinimumN:
         assert "tightest alpha" in message
 
 
+def _independent_tightest_alpha(n, safety_multiplier=DEFAULT_SAFETY_MULTIPLIER, resolution=200_000):
+    """Find the tightest feasible alpha via a fine linear scan, as an
+    independent cross-check on ``recommend_alpha``'s bisection search.
+
+    ``recommend_alpha`` is *defined* as the numerical inverse of
+    ``derive_minimum_n`` -- there is no other ground truth to test it
+    against, so referencing ``derive_minimum_n`` here is unavoidable and
+    correct (unlike, say, an independently-derivable closed-form risk
+    value). What must still be independent is the *search strategy*: a
+    bisection-specific bug (wrong initial bounds, wrong update direction,
+    an off-by-one that converges to a merely-feasible-but-not-tightest
+    value) would not be caught by only checking "is the returned alpha
+    feasible" -- see ``TestRecommendAlpha`` below for a worked
+    demonstration that a ``recommend_alpha`` which ignores ``n`` entirely
+    and always returns 0.99 still passes a bare feasibility check for
+    every n tested. A brute-force linear scan is a structurally different
+    algorithm from bisection and will disagree with it if the bisection
+    itself is broken, even though both call the same oracle function.
+    """
+    candidates = np.linspace(1e-6, 1 - 1e-6, resolution)
+    feasible = [a for a in candidates if derive_minimum_n(a, safety_multiplier) <= n]
+    return min(feasible) if feasible else None
+
+
 class TestRecommendAlpha:
-    def test_round_trips_through_derive_minimum_n(self) -> None:
+    def test_matches_independent_linear_scan(self) -> None:
+        """Regression test for the tautology risk documented on
+        ``_independent_tightest_alpha``: checking only
+        ``derive_minimum_n(recommend_alpha(n)) <= n`` can't distinguish a
+        correct bisection from a ``recommend_alpha`` that always returns
+        some arbitrary loose-but-feasible alpha (e.g. a constant 0.99),
+        since recommend_alpha's own bisection uses that exact inequality
+        as its stopping condition -- of course its output satisfies it.
+        Comparing against an independently-computed tightest value (via
+        linear scan, not bisection) actually verifies correctness."""
         for n in [20, 30, 50, 100, 200, 1000, 5000]:
             alpha = recommend_alpha(n)
-            if alpha is None:
+            independent = _independent_tightest_alpha(n)
+            if alpha is None or independent is None:
+                assert alpha is None and independent is None
                 continue
-            assert derive_minimum_n(alpha) <= n
+            assert alpha == pytest.approx(independent, abs=1e-4)
 
     def test_more_data_recommends_tighter_alpha(self) -> None:
         assert recommend_alpha(2000) < recommend_alpha(200) < recommend_alpha(50)

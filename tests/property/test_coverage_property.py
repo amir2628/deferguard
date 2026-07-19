@@ -27,11 +27,35 @@ import numpy as np
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from scipy import stats
+from scipy import optimize, stats
 
 from deferguard.core.risk_control import N_GRID_POINTS, ConformalRiskControl
 
 crc = ConformalRiskControl()
+
+
+def _independent_clopper_pearson_ucb(k_act: int, n_act: int, delta: float) -> float:
+    """Clopper-Pearson upper bound via direct bisection on the binomial CDF,
+    independent of ``select_threshold``'s ``scipy.stats.beta.ppf`` call.
+
+    Both routes implement the same well-known identity (the Clopper-Pearson
+    upper bound is the p solving ``P(Binomial(n_act, p) <= k_act) = delta``,
+    and the regularized incomplete beta function gives a closed form for
+    that CDF) -- but they exercise different scipy code paths. A
+    parameterization bug in the production call (e.g. swapped
+    successes/failures, an off-by-one in the ``+1``/``-k_act`` terms) would
+    very likely disagree with this independent root-find, whereas a second
+    call to ``beta.ppf`` with the same (buggy) arguments would silently
+    agree with the first. See ``tests/unit/test_risk_control.py``'s
+    ``test_alpha_0_4_selects_largest_passing_candidate_not_first`` for the
+    cross-check that these two methods agree to full precision on a worked
+    example.
+    """
+    if k_act == n_act:
+        return 1.0
+    return optimize.brentq(
+        lambda p: stats.binom.cdf(k_act, n_act, p) - delta, 1e-12, 1 - 1e-12
+    )
 
 
 @st.composite
@@ -136,7 +160,18 @@ class TestCorrectedRiskNeverExceedsAlpha:
         act set whose bound is <= alpha") and escalating far more cases to
         a human than necessary. This test's reference implementation scans
         the *entire* grid and keeps the largest-n_act passing candidate,
-        matching what select_threshold is actually supposed to do."""
+        matching what select_threshold is actually supposed to do.
+
+        The grid construction (candidate act-set sizes, the delta = alpha/m
+        split) is deliberately mirrored from ``select_threshold`` -- that
+        part is an arbitrary, documented tuning choice (see
+        ``core.risk_control.N_GRID_POINTS``), not a fact derivable from
+        elsewhere, so there is no independent source to check it against.
+        What *is* independently verified is the per-candidate UCB value:
+        this test calls ``_independent_clopper_pearson_ucb`` (bisection on
+        the binomial CDF) instead of duplicating production's
+        ``scipy.stats.beta.ppf`` call, so a parameterization bug in that
+        call would surface here rather than being silently mirrored."""
         signals, losses = data
         result = crc.select_threshold(signals, losses, alpha=alpha, min_n_act=1)
 
@@ -155,9 +190,7 @@ class TestCorrectedRiskNeverExceedsAlpha:
             act_mask = signals >= lam
             n_act = int(act_mask.sum())
             k_act = int(losses[act_mask].sum())
-            ucb = 1.0 if k_act == n_act else float(
-                stats.beta.ppf(1 - delta, k_act + 1, n_act - k_act)
-            )
+            ucb = _independent_clopper_pearson_ucb(k_act, n_act, delta)
             if ucb <= alpha:
                 best_lam = lam  # ascending n_act -> last passing is the largest
 

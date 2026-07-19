@@ -55,11 +55,7 @@ import math
 import numpy as np
 import pytest
 
-from deferguard.core.risk_control import (
-    N_GRID_POINTS,
-    ConformalRiskControl,
-    ThresholdResult,
-)
+from deferguard.core.risk_control import ConformalRiskControl, ThresholdResult
 
 SIGNALS = np.array(
     [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5,
@@ -99,12 +95,22 @@ class TestHandComputedThresholds:
         n_act=11 (lambda=0.45) pass. select_threshold must return the
         larger one (n_act=11), not the first one encountered while
         scanning candidates in ascending order (n_act=6) -- see the module
-        docstring for the concrete bug this catches."""
-        from scipy import stats as scipy_stats
+        docstring for the concrete bug this catches.
 
-        delta = 0.4 / N_GRID_POINTS
-        expected_ucb_at_6 = scipy_stats.beta.ppf(1 - delta, 1, 6)
-        expected_ucb_at_11 = scipy_stats.beta.ppf(1 - delta, 1, 11)
+        The two expected UCB values below are literal constants, not a
+        live call to ``scipy.stats.beta.ppf`` (which is exactly what
+        ``select_threshold`` itself calls) -- reusing that same call here
+        would make this test blind to a bug in how the Clopper-Pearson
+        bound is invoked (e.g. swapped success/failure counts), since a
+        broken call would produce the same wrong number on both sides.
+        Both constants were independently verified via direct bisection on
+        ``scipy.stats.binom.cdf`` (a different code path implementing the
+        same well-known binomial/beta-quantile identity, not a copy of the
+        production formula) before being hardcoded here; see
+        git history / docs/architecture.md for that verification.
+        """
+        expected_ucb_at_6 = 0.36322678052682944
+        expected_ucb_at_11 = 0.2182234976583812
         assert expected_ucb_at_6 <= 0.4  # sanity: n_act=6 does pass...
         assert expected_ucb_at_11 <= 0.4  # ...and so does n_act=11, more tightly
 
@@ -112,7 +118,7 @@ class TestHandComputedThresholds:
         assert result.achieved
         assert result.threshold == pytest.approx(0.45)
         assert result.n_act == 11
-        assert result.corrected_risk == pytest.approx(expected_ucb_at_11)
+        assert result.corrected_risk == pytest.approx(expected_ucb_at_11, abs=1e-9)
 
     def test_very_small_alpha_is_unachievable(self, crc: ConformalRiskControl) -> None:
         result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.01, min_n_act=1)
