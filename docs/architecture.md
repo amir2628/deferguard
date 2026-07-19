@@ -21,9 +21,9 @@ src/deferguard/
 ```
 
 `core/` has no dependency on `signals/`, `integrations/`, or `telemetry/` in either
-direction — `Calibrator.decide()` accepts a bare `float`. This is deliberate (spec
-section 4.6): Phase 2's signal adapters and the ConformGuard interop layer are thin
-converters that produce a float and hand it to `core/`, never the reverse.
+direction — `Calibrator.decide()` accepts a bare `float`. This is deliberate: Phase 2's
+signal adapters and the ConformGuard interop layer are thin converters that produce a
+float and hand it to `core/`, never the reverse.
 
 ## The core algorithm: why it isn't a straight port of published CRC
 
@@ -202,9 +202,9 @@ re-implementing part of `core/`.
 The general lesson, not just the specific fixes: a test that imports the module under
 test and then re-implements a piece of its logic to compute "what the answer should
 be" is not testing correctness, it's testing self-consistency, and self-consistency
-holds even when both copies are wrong. The check the spec asks for — "does the code
-match a closed-form value, an externally-known formula, or a fact derivable some other
-way" — is what actually catches this class of bug, which is why the coverage-validation
+holds even when both copies are wrong. The check that actually catches this class of
+bug is "does the code match a closed-form value, an externally-known formula, or a
+fact derivable some other way" — which is why the coverage-validation
 suite's use of *analytic* ground truth from a *known* synthetic generative process
 (`tests/coverage_validation/synthetic/test_known_distribution.py`'s
 `_true_selective_risk`, computed by direct integration of the process the test itself
@@ -225,11 +225,11 @@ just barely succeed.
 
 This produced a real, honest surprise during development: the correctly-derived
 minimum-n values (e.g. `n=940` at `alpha=0.05`, `n=6370` at `alpha=0.01`) are far
-larger than the spec's original illustrative guess (`n=200` at `alpha=0.05`) — a
-direct consequence of the guarantee-type correction above, not a separate error. This
-is exactly the kind of design assumption the project's own build brief calls out as
-something to validate empirically rather than take on faith, and it's why the
-coverage-validation suite exists as a first-class artifact rather than a formality.
+larger than an early illustrative estimate used while planning this module (`n=200` at
+`alpha=0.05`) — a direct consequence of the guarantee-type correction above, not a
+separate error. This is exactly the kind of design assumption that has to be
+validated empirically rather than taken on faith, and it's why the coverage-validation
+suite exists as a first-class artifact rather than a formality.
 
 ### What the tests actually prove
 
@@ -250,7 +250,8 @@ n_calibration, achieved, calibrated_at, a SHA-256 hash of the calibration set fo
 reproducibility, and monotonicity-check summary stats) to a local JSON file — no
 network dependency. `persistence/audit_log.py` is an append-only JSON Lines log of
 every `decide()` call, built now (Phase 1) even though drift monitoring against it is
-Phase 2 work, per the spec's instruction to establish the log format early.
+Phase 2 work — the log format is established early on purpose, so Phase 2 can consume
+it without a breaking change.
 
 ## Extension points reserved for later phases
 

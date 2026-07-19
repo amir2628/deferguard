@@ -1,5 +1,9 @@
 # DeferGuard
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Python 3.10 | 3.11 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](pyproject.toml)
+[![CI](https://github.com/amir2628/deferguard/actions/workflows/ci.yml/badge.svg)](https://github.com/amir2628/deferguard/actions/workflows/ci.yml)
+
 **Turn "should I trust this enough to act alone" into a number you can defend, not a threshold you picked by feel.**
 
 DeferGuard is a small, framework- and domain-agnostic Python library that takes any confidence signal your AI system already produces — a logprob, a self-consistency vote, an LLM-judge score, an ensemble agreement fraction — and turns "should this act autonomously or go to a human" into a decision backed by a **distribution-free statistical guarantee**, calibrated on your own labeled data.
@@ -12,7 +16,16 @@ It is **not** an LLM router, **not** a guardrail/moderation heuristic library, a
 
 ## Status
 
-Phase 1 (core calibration engine + single-signal decisions) — see `CHANGELOG.md` for what's implemented and the project's build brief for the full phased roadmap.
+Phase 1 (core calibration engine + single-signal decisions) is done — see `CHANGELOG.md` for what's implemented and [Roadmap](#roadmap) below for what's next.
+
+## Roadmap
+
+DeferGuard is built in phases; each is meant to be fully working and tested before the next begins.
+
+- **Phase 1 — core calibration engine (current, done)**: `Calibrator` with `.fit()`, `.decide()`, `.save()`/`.load()`, `.recalibrate()`; local persistence; a CLI to calibrate, check coverage, and audit past decisions; the coverage-validation suite and negative controls described below; explicit assumption checks (monotonicity, minimum-n, an exchangeability-shift proxy).
+- **Phase 2 — pluggable signal adapters + ConformGuard interoperability**: a `signals` module (`LogprobSignal`, `JudgeScoreSignal`, `EnsembleVoteSignal` using linear opinion pooling across multiple agents); a ConformGuard adapter so a `ToolCallGuard` decision can be consumed directly as a DeferGuard signal; drift monitoring that tracks the live "act" error rate once delayed ground truth is available and warns when recalibration is due; `deferguard[signals]` / `deferguard[conformguard]` install extras.
+- **Phase 3 — multi-expert routing + conditional coverage**: extend from binary act/escalate to routing to a specific expert or queue, training-free (no per-expert retraining required); group/conditional coverage guarantees that hold within subgroups (e.g. per language, per topic), not just in aggregate; cost-aware calibration that respects both an error-rate target and a budget on how often a human can be paged.
+- **Phase 4 — monitoring integrations, federation, streaming recalibration**: OpenTelemetry span export of every decision for existing observability tools like Phoenix or Langfuse (not a competing dashboard); optional streaming/online recalibration for high-volume, fast-drifting deployments; optional, opt-in shared/federated calibration sets across teams.
 
 ## Quickstart
 
@@ -111,6 +124,16 @@ deferguard recommend-alpha 500
 - [`docs/architecture.md`](docs/architecture.md) — module layout and the CRC-adaptation design decision (including a real correctness bug this project caught and fixed during Phase 1 development, and why)
 - [`docs/understanding_the_guarantee.md`](docs/understanding_the_guarantee.md) — what the guarantee promises, what it doesn't, and what "training-conditional" means
 - [`docs/choosing_a_confidence_signal.md`](docs/choosing_a_confidence_signal.md) — what makes a signal usable, and common pitfalls
+
+## References
+
+The statistical core is Conformal Risk Control, adapted (see [`docs/architecture.md`](docs/architecture.md) for the full derivation, including a real bug the adaptation caught and fixed) into a training-conditional, selective-risk guarantee via a Bonferroni-corrected, simultaneous Clopper-Pearson bound.
+
+- Angelopoulos, A. N., Bates, S., Fisch, A., Lei, L., & Schuster, T. (2024). *Conformal Risk Control*. ICLR 2024. [arXiv:2208.02814](https://arxiv.org/abs/2208.02814) — the foundational finite-sample correction this project's core is built on.
+- Verma, R., Barrejón, D., & Nalisnick, E. (2023). *Learning to Defer to Multiple Experts: Consistent Surrogate Losses, Confidence Calibration, and Conformal Ensembles*. [arXiv:2210.16955](https://arxiv.org/abs/2210.16955)
+- Fang, Y., & Nalisnick, E. (2025). *Learning to Defer with an Uncertain Rejector via Conformal Prediction*. TMLR / NeurIPS 2025 Workshop on Bayesian Decision-making and Uncertainty. [Reference implementation](https://github.com/yizirui/conformal_L2D)
+- Bary, T., Macq, B., & Petit, L. (2025). *No Need for Learning to Defer? A Training-Free Deferral Framework to Multiple Experts through Conformal Prediction*. [arXiv:2509.12573](https://arxiv.org/abs/2509.12573) — the training-free-recalibration principle this project follows (see "Recalibrate cheaply" above).
+- Wang, M. F., et al. (2026). *From Debate to Decision: Conformal Social Choice for Safe Multi-Agent Deliberation*. [arXiv:2604.07667](https://arxiv.org/abs/2604.07667) — applies the same act-vs-escalate idea to multi-agent voting/debate; the intended basis for the Phase 2 `EnsembleVoteSignal`.
 
 ## Development
 
