@@ -64,7 +64,7 @@ calls. Two checks are run on that real data:
    alpha=0.2, so no headroom-related failures were expected going in, per
    the checkpoint-2 sanity check).
 
-## Results
+## Results (easy benchmark)
 
 | Model | n | Spearman ρ | p-value | sig. inversions | monotonic? | wall time (800 calls) |
 |---|---|---|---|---|---|---|
@@ -174,6 +174,150 @@ this validation at all, and a reader trying to reproduce this should expect
 the same kind of flakiness rather than assume something is wrong with their
 own setup if a pull needs a retry.
 
+## Harder-benchmark validation
+
+**Why this round exists.** The easy-benchmark results above have a real
+limitation: every model's `n_act` came back 160/160 at every alpha. That's
+not a bug -- `K=5` self-consistency only produces 6 possible signal values,
+and the 160-question benchmark turned out to be easy enough that every
+model clustered its signal at the high end -- but it means the calibration
+sweep never actually demonstrated DeferGuard doing its real job (splitting
+a calibration set into act and escalate cases). This round re-runs the
+same methodology with two changes, specifically to produce a realistic
+split: `K` raised from 5 to 15 (16 possible signal values instead of 6),
+and a new, harder 160-question benchmark.
+
+### What changed, concretely
+
+- **K: 5 → 15.** Checked for real time cost via a live spot-check before
+  committing (measured per-call latency on hard-style questions matched
+  the easy benchmark's rates, ~0.18-0.53s/call depending on model) --
+  estimated ~58 min total across 5 models at K=15, vs. ~19 min at K=5.
+- **New question bank**, same 20/40/30/70 category split as the easy
+  benchmark (comparable "in kind", not a new category) but harder
+  instances: obscure-but-unambiguous general facts (no disputed
+  superlatives like "longest river", deliberately excluded), less commonly
+  known single-capital countries (Palau, Tuvalu, Kyrgyzstan, ... --
+  multi-capital countries like South Africa and Bolivia excluded to avoid
+  ambiguous ground truth), less common element symbols (tungsten, antimony,
+  iridium, ...), and two-step order-of-operations arithmetic with larger
+  operands (e.g. `(37 + 58) * 4`, `119 + 15 * 17`) instead of single-step
+  addition/multiplication. Full bank:
+  `tests/coverage_validation/live/test_ollama_qa_hard.py`. The original
+  `test_ollama_qa.py` and its benchmark are untouched and remain
+  independently re-runnable.
+- **Correctness-check robustness.** A pre-run spot-check surfaced a real
+  risk: `phi4:14b` answered a hard arithmetic question then drifted into
+  unrelated hallucinated text afterward (`"304\n\n*** Excerpt data for ID:
+  6 ***..."`). The easy benchmark's raw-substring correctness check
+  (`correct_answer in majority_answer`) would be vulnerable to a false
+  positive if that trailing text happened to contain the target digits
+  incidentally. The hard benchmark uses a word-boundary match instead
+  (`_contains_answer`, regex `\b...\b`), and additionally computes the
+  *naive* substring result alongside the strict one for every question,
+  purely to measure whether the two would have disagreed.
+
+### Results (hard benchmark, K=15)
+
+| Model | n | Spearman ρ | p-value | sig. inversions | monotonic? | unique signal values | wall time (2,400 calls) | naive-vs-strict disagreements |
+|---|---|---|---|---|---|---|---|---|
+| `qwen2.5:7b` | 160 | 0.687 | <0.0001 | 1 | **no** | 13 | 437.4s | 0/160 |
+| `llama3.2:3b` | 160 | 0.730 | <0.0001 | 0 | **yes** | 15 | 409.8s | 0/160 |
+| `hermes3:8b` | 160 | 0.740 | <0.0001 | 0 | **yes** | 15 | 635.5s | 0/160 |
+| `gemma3:4b` | 160 | 0.539 | <0.0001 | 1 | **no** | 11 | 850.2s | 0/160 |
+| `phi4:14b` | 160 | 0.355 | 0.000004 | 0 | **yes** | 14 | 1346.0s | 0/160 |
+
+**Correctness-check robustness result: 0/160 disagreements for every
+single model, including `phi4:14b`.** The rambling-into-unrelated-text
+behavior observed in the pre-run spot-check did not, in this actual run,
+produce a case where the naive substring check and the strict
+word-boundary check landed on different verdicts. This is reported exactly
+as measured -- the concern was real and worth guarding against (the
+spot-check evidence for it is genuine), but it did not materialize as an
+actual scoring discrepancy across these 800 real calibration examples. A
+future round with a benchmark more prone to producing long free-text
+completions (rather than this benchmark's short-phrase-instructed answers)
+might see this diverge from zero; it didn't here.
+
+### Calibration sweep (hard benchmark, `alpha` in `{0.3, 0.25, 0.2}`)
+
+| Model | alpha=0.3 | alpha=0.25 | alpha=0.2 |
+|---|---|---|---|
+| `qwen2.5:7b` | threshold=1.00, n_act=105/160, n_escalate=55/160 | threshold=1.00, n_act=105/160, n_escalate=55/160 | **not achieved** |
+| `llama3.2:3b` | threshold=0.667, n_act=90/160, n_escalate=70/160 | threshold=0.600, n_act=96/160, n_escalate=64/160 | threshold=1.00, n_act=69/160, n_escalate=91/160 |
+| `hermes3:8b` | threshold=0.533, n_act=94/160, n_escalate=66/160 | threshold=0.467, n_act=97/160, n_escalate=63/160 | threshold=0.733, n_act=70/160, n_escalate=90/160 |
+| `gemma3:4b` | **not achieved** | **not achieved** | **not achieved** |
+| `phi4:14b` | threshold=0.467, n_act=52/160, n_escalate=108/160 | threshold=0.600, n_act=31/160, n_escalate=129/160 | **not achieved** |
+
+Every "not achieved" above is real output of `Calibrator.fit()` --
+`InsufficientCalibrationDataError` was not raised (n=160 still clears
+`derive_minimum_n` for all three alphas), but the underlying
+Clopper-Pearson search found no threshold in `[0, 1]` that certifies the
+target risk at that model's actual empirical error distribution. This is
+the calibration procedure correctly refusing to manufacture a threshold
+that isn't there, not a bug.
+
+### Easy vs. hard, side by side
+
+| Model | ρ (easy) | ρ (hard) | monotonic (easy) | monotonic (hard) | n_act split (easy, all α) | n_act split (hard, α=0.3 / 0.25 / 0.2) |
+|---|---|---|---|---|---|---|
+| `qwen2.5:7b` | 0.404 | 0.687 | yes | **no** | 160/160 | 105/160 · 105/160 · not achieved |
+| `llama3.2:3b` | 0.303 | 0.730 | yes | yes | 160/160 | 90/160 · 96/160 · 69/160 |
+| `hermes3:8b` | 0.327 | 0.740 | yes | yes | 160/160 | 94/160 · 97/160 · 70/160 |
+| `gemma3:4b` | 0.424 | 0.539 | yes | **no** | 160/160 | not achieved (all three α) |
+| `phi4:14b` | **-0.007** | **0.355** | **no** | **yes** | 160/160 (not meaningful) | 52/160 · 31/160 · not achieved |
+
+### Did this achieve the goal? Honestly: mixed, not a blanket success
+
+The goal was to make the calibration sweep produce a realistic act/escalate
+split instead of the trivial 160/160-everywhere result. Per model, what
+actually happened:
+
+- **`llama3.2:3b` and `hermes3:8b`: clear success.** Both stayed monotonic
+  (and with a *higher* rho than on the easy benchmark), and both produced a
+  real, threshold-dependent split across all three alphas -- exactly the
+  intended outcome.
+- **`qwen2.5:7b`: partial success.** A real split did appear at the two
+  looser alphas (105/55), but the harder benchmark cost it something the
+  easy one didn't: it went from monotonic to **not monotonic** (1
+  significant local reversal), and it lost the ability to certify a
+  threshold at all at alpha=0.2. Higher rho, worse monotonicity
+  classification -- rho alone is not the full picture, which is exactly
+  why `check_monotonicity` also checks for local reversals rather than
+  reporting rho in isolation.
+- **`gemma3:4b`: a regression, not a success.** It went from "monotonic,
+  fully calibratable, trivial split" on the easy benchmark to "not
+  monotonic, uncalibratable at all three swept alphas" on the hard one.
+  This is a real, useful, and somewhat uncomfortable finding: making the
+  benchmark harder didn't just reveal a hidden act/escalate split for this
+  model -- it revealed that its self-consistency signal doesn't hold up
+  well under harder questions at all.
+- **`phi4:14b`: the most informative reversal.** This was the one model
+  that failed monotonicity on the easy benchmark. On the hard benchmark it
+  became monotonic (rho 0.355, p<0.0001, zero significant reversals) and
+  produced the single largest, most dramatic real split observed in this
+  entire validation (52/108 at alpha=0.3, then 31/129 at alpha=0.25) --
+  though it still could not certify a threshold at alpha=0.2. One
+  plausible read: self-consistency needs enough task difficulty to produce
+  a meaningful *spread* of agreement levels before it can track
+  correctness at all for this model -- on the easy benchmark, phi4:14b's
+  signal was likely too saturated near 1.0 to carry information. This is a
+  plausible explanation grounded in the observed data, not independently
+  proven (no further ablation was run to isolate difficulty specifically
+  as the cause vs. some other difference between the two benchmarks).
+
+**Overall, honestly:** raising K and difficulty achieved the stated goal
+for 2 of 5 models cleanly, partially for a 3rd, and produced a real
+regression for a 4th, alongside the single most interesting finding of
+the whole exercise (phi4:14b's reversal) on the 5th. This is not a story
+of "harder benchmark = better calibration" -- it's evidence that a
+model's self-consistency signal quality is itself difficulty-dependent,
+in both directions, and that a monotonic signal on one benchmark is not a
+guarantee of monotonicity on another. Treat both this document's easy and
+hard results as what they are -- two specific, real data points per model
+-- not as a general characterization of "how good is self-consistency for
+model X."
+
 ## What this doesn't cover
 
 - No hosted provider beyond the existing Anthropic-tier live test's
@@ -181,11 +325,18 @@ own setup if a pull needs a retry.
 - No signal other than self-consistency -- `LogprobSignal`,
   `JudgeScoreSignal`, and `EnsembleVoteSignal` (Phase 2) are not exercised
   against a real model here.
-- No investigation into *why* phi4:14b's self-consistency signal doesn't
-  track correctness on this benchmark (e.g. whether it's specific to this
-  question mix, this prompt template, or a more general property of the
-  model) -- that would be a reasonable next round, following the same
-  "state what's confirmed vs. inferred" discipline as this document.
-- No re-run at a larger `K` (more samples per question) to see whether
-  phi4:14b's signal becomes monotonic with a finer-grained signal --
-  plausible, but not tested.
+- No isolation of *why* difficulty flips monotonicity in either direction
+  (phi4:14b improving, gemma3:4b regressing) -- the "signal saturation"
+  explanation above is plausible and grounded in the observed signal
+  distributions (phi4:14b's mean signal dropped from near-saturated on the
+  easy benchmark to 0.34 on the hard one), but no controlled ablation
+  varying difficulty independently of question category was run to prove
+  it's the mechanism rather than correlation.
+- No re-run at `K` > 15 to see whether `gemma3:4b`'s hard-benchmark
+  calibration failure is a genuine ceiling for this model/benchmark
+  combination or would resolve with an even finer-grained signal.
+- No investigation into whether the hard benchmark's specific question mix
+  (rather than difficulty in general) is driving these per-model
+  differences -- a benchmark hard in a different way (e.g. longer required
+  reasoning vs. this benchmark's harder-but-still-short-answer questions)
+  might produce different per-model outcomes.

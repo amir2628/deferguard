@@ -96,6 +96,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `hermes3:8b`, `gemma3:4b`, `phi4:14b`): 4 of 5 produced a monotonic
   self-consistency signal and cleanly calibrated; `phi4:14b` did not
   (Spearman rho=-0.007, p=0.93 -- reported honestly, not hidden).
+- `tests/coverage_validation/live/test_ollama_qa_hard.py` -- a second,
+  harder-difficulty companion benchmark (K=15, 160 harder-but-still-
+  objectively-verifiable questions) built after the easy benchmark's own
+  limitation showed up: every model's calibration sweep certified
+  n_act=160/160 at every alpha, so the sweep never actually demonstrated a
+  real act/escalate split. Also adds a word-boundary correctness check
+  (vs. the easy benchmark's raw substring match), motivated by observing
+  `phi4:14b` ramble into unrelated text after its answer during a pre-run
+  spot-check; the run itself measured 0/160 naive-vs-strict disagreements
+  for every model, reported honestly either way.
+- `docs/real_world_validation.md` -- new "Harder-benchmark validation"
+  section with real per-model results and an easy-vs-hard comparison.
+  Mixed, non-uniform outcome, reported as such: `llama3.2:3b` and
+  `hermes3:8b` both produced a real threshold-dependent act/escalate
+  split while staying monotonic; `qwen2.5:7b` got a real split at looser
+  alphas but lost monotonicity and failed to certify at alpha=0.2;
+  `gemma3:4b` regressed -- lost monotonicity and failed to certify at
+  *any* swept alpha; `phi4:14b` reversed from not-monotonic on the easy
+  benchmark to monotonic on the hard one, producing the largest real split
+  observed in the whole exercise.
 
 ### Added — Phase 1 (core calibration engine + single-signal decisions)
 - `Calibrator` implementing a Bonferroni-corrected, simultaneous

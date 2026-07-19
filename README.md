@@ -149,7 +149,7 @@ math behind `EnsembleVoteSignal` (with the paper equation it implements) are in
 - [`docs/understanding_the_guarantee.md`](docs/understanding_the_guarantee.md) — what the guarantee promises, what it doesn't, and what "training-conditional" means
 - [`docs/choosing_a_confidence_signal.md`](docs/choosing_a_confidence_signal.md) — what makes a signal usable, and common pitfalls
 - [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md) — Phase 2 API reference: `signals`, `integrations.conformguard_adapter`, `telemetry.drift`
-- [`docs/real_world_validation.md`](docs/real_world_validation.md) — real self-consistency validation against 5 locally-running open-weight models via Ollama, including a model where the signal turned out not to be monotonic
+- [`docs/real_world_validation.md`](docs/real_world_validation.md) — real self-consistency validation against 5 locally-running open-weight models via Ollama, on both an easy and a deliberately harder benchmark; includes models where the signal wasn't monotonic, a model that lost calibratability entirely on the harder set, and one whose monotonicity reversed between the two runs
 
 ## References
 
