@@ -16,14 +16,14 @@ It is **not** an LLM router, **not** a guardrail/moderation heuristic library, a
 
 ## Status
 
-Phase 1 (core calibration engine + single-signal decisions) is done — see `CHANGELOG.md` for what's implemented and [Roadmap](#roadmap) below for what's next.
+Phase 1 (core calibration engine) and Phase 2 (pluggable signal adapters + ConformGuard interoperability) are done — see `CHANGELOG.md` for what's implemented and [Roadmap](#roadmap) below for what's next.
 
 ## Roadmap
 
 DeferGuard is built in phases; each is meant to be fully working and tested before the next begins.
 
-- **Phase 1 — core calibration engine (current, done)**: `Calibrator` with `.fit()`, `.decide()`, `.save()`/`.load()`, `.recalibrate()`; local persistence; a CLI to calibrate, check coverage, and audit past decisions; the coverage-validation suite and negative controls described below; explicit assumption checks (monotonicity, minimum-n, an exchangeability-shift proxy).
-- **Phase 2 — pluggable signal adapters + ConformGuard interoperability**: a `signals` module (`LogprobSignal`, `JudgeScoreSignal`, `EnsembleVoteSignal` using linear opinion pooling across multiple agents); a ConformGuard adapter so a `ToolCallGuard` decision can be consumed directly as a DeferGuard signal; drift monitoring that tracks the live "act" error rate once delayed ground truth is available and warns when recalibration is due; `deferguard[signals]` / `deferguard[conformguard]` install extras.
+- **Phase 1 — core calibration engine (done)**: `Calibrator` with `.fit()`, `.decide()`, `.save()`/`.load()`, `.recalibrate()`; local persistence; a CLI to calibrate, check coverage, and audit past decisions; the coverage-validation suite and negative controls described below; explicit assumption checks (monotonicity, minimum-n, an exchangeability-shift proxy).
+- **Phase 2 — pluggable signal adapters + ConformGuard interoperability (done)**: a `signals` module (`LogprobSignal`, `JudgeScoreSignal`, `EnsembleVoteSignal` using linear opinion pooling across multiple agents); a ConformGuard adapter converting a real `WrapResult` / `MultiCheckWrapResult` decision into a DeferGuard signal; drift monitoring that tracks the live "act" error rate once delayed ground truth is available and warns when recalibration may be due; `deferguard[signals]` / `deferguard[conformguard]` install extras. See [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md).
 - **Phase 3 — multi-expert routing + conditional coverage**: extend from binary act/escalate to routing to a specific expert or queue, training-free (no per-expert retraining required); group/conditional coverage guarantees that hold within subgroups (e.g. per language, per topic), not just in aggregate; cost-aware calibration that respects both an error-rate target and a budget on how often a human can be paged.
 - **Phase 4 — monitoring integrations, federation, streaming recalibration**: OpenTelemetry span export of every decision for existing observability tools like Phoenix or Langfuse (not a competing dashboard); optional streaming/online recalibration for high-volume, fast-drifting deployments; optional, opt-in shared/federated calibration sets across teams.
 
@@ -119,11 +119,36 @@ deferguard audit audit.jsonl
 deferguard recommend-alpha 500
 ```
 
+## Signals and integrations (Phase 2)
+
+Optional helpers for turning a specific kind of raw input into the float `decide()`
+already accepts — logprobs, a judge score, multiple agents' verbalized probabilities,
+or a ConformGuard decision:
+
+```python
+from deferguard.signals import LogprobSignal, JudgeScoreSignal, EnsembleVoteSignal
+from deferguard.integrations import to_signal  # requires deferguard[conformguard]
+
+signal = LogprobSignal.from_token_logprobs([-0.05, -0.12, -0.01])
+signal = JudgeScoreSignal.from_scaled_score(8, score_range=(1, 10))
+signal = EnsembleVoteSignal.aggregate([0.92, 0.88, 0.95])  # linear opinion pool
+signal = to_signal(conformguard_wrap_result)               # WrapResult / MultiCheckWrapResult
+
+decision = calibrator.decide(signal=signal)
+```
+
+Also in Phase 2: `deferguard.telemetry.check_drift` compares the live "act" error rate
+against your calibrated `alpha` target once delayed ground truth is available, and
+warns (never auto-recalibrates) when they've drifted apart. Full usage and the exact
+math behind `EnsembleVoteSignal` (with the paper equation it implements) are in
+[`docs/signals_and_integrations.md`](docs/signals_and_integrations.md).
+
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) — module layout and the CRC-adaptation design decision (including a real correctness bug this project caught and fixed during Phase 1 development, and why)
 - [`docs/understanding_the_guarantee.md`](docs/understanding_the_guarantee.md) — what the guarantee promises, what it doesn't, and what "training-conditional" means
 - [`docs/choosing_a_confidence_signal.md`](docs/choosing_a_confidence_signal.md) — what makes a signal usable, and common pitfalls
+- [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md) — Phase 2 API reference: `signals`, `integrations.conformguard_adapter`, `telemetry.drift`
 
 ## References
 
@@ -133,7 +158,7 @@ The statistical core is Conformal Risk Control, adapted (see [`docs/architecture
 - Verma, R., Barrejón, D., & Nalisnick, E. (2023). *Learning to Defer to Multiple Experts: Consistent Surrogate Losses, Confidence Calibration, and Conformal Ensembles*. [arXiv:2210.16955](https://arxiv.org/abs/2210.16955)
 - Fang, Y., & Nalisnick, E. (2025). *Learning to Defer with an Uncertain Rejector via Conformal Prediction*. TMLR / NeurIPS 2025 Workshop on Bayesian Decision-making and Uncertainty. [Reference implementation](https://github.com/yizirui/conformal_L2D)
 - Bary, T., Macq, B., & Petit, L. (2025). *No Need for Learning to Defer? A Training-Free Deferral Framework to Multiple Experts through Conformal Prediction*. [arXiv:2509.12573](https://arxiv.org/abs/2509.12573) — the training-free-recalibration principle this project follows (see "Recalibrate cheaply" above).
-- Wang, M. F., et al. (2026). *From Debate to Decision: Conformal Social Choice for Safe Multi-Agent Deliberation*. [arXiv:2604.07667](https://arxiv.org/abs/2604.07667) — applies the same act-vs-escalate idea to multi-agent voting/debate; the intended basis for the Phase 2 `EnsembleVoteSignal`.
+- Wang, M. F., et al. (2026). *From Debate to Decision: Conformal Social Choice for Safe Multi-Agent Deliberation*. [arXiv:2604.07667](https://arxiv.org/abs/2604.07667) — applies the same act-vs-escalate idea to multi-agent voting/debate; Definition 1's linear opinion pool is what `signals.EnsembleVoteSignal` implements (see `signals/ensemble.py` for the cited equation and what's deliberately out of scope).
 
 ## Development
 

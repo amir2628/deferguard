@@ -5,6 +5,85 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — Phase 2 (pluggable signal adapters + ConformGuard interoperability)
+- `signals.LogprobSignal` -- length-normalized sequence probability
+  (`exp(mean(logprobs))`) from token or total log-probabilities.
+- `signals.JudgeScoreSignal` -- validated passthrough / linear rescale of
+  an arbitrary LLM-judge (or other heuristic) score; deliberately no
+  algorithm, per `docs/choosing_a_confidence_signal.md`.
+- `signals.EnsembleVoteSignal` -- linear opinion pool aggregation of
+  multiple agents' verbalized probabilities, implementing Definition 1
+  (Sec 3.3) of Wang et al., "From Debate to Decision: Conformal Social
+  Choice for Safe Multi-Agent Deliberation" (arXiv:2604.07667), with the
+  paper's own uniform-weighting default. See `signals/ensemble.py` for the
+  cited equation and what's deliberately out of scope (the source paper's
+  downstream conformal-prediction-set machinery, which operates over a
+  space of candidate answers rather than DeferGuard's single-float,
+  single-threshold model).
+- `integrations.conformguard_adapter` -- converts a real ConformGuard
+  `WrapResult` / `WrapCallResult` / `MultiCheckWrapResult` decision into a
+  DeferGuard signal. Built by reading the actual public `conformguard`
+  package's source and round-tripping real `wrap()` calls against it, not
+  assumed -- this project's own earlier build notes anticipated a
+  `ToolCallGuard` class that does not exist in the real package; see the
+  module docstring for the specific discrepancies found (including that
+  `WrapCallResult`, the type actually returned by calling a wrapped
+  function, is not a subclass of `WrapResult`, which is why this adapter
+  dispatches on attribute presence rather than `isinstance`). Duck-typed
+  and import-free at runtime: installing plain `deferguard` still pulls in
+  no ML-stack and no `conformguard` dependency.
+- `telemetry.drift` -- `check_drift` / `check_drift_from_audit_log` compare
+  the live "act" error rate (once delayed ground truth is available)
+  against the calibrated `alpha` target via a one-sided binomial test, and
+  warn (`DriftWarning`) on significant drift. Monitoring only -- never
+  calls `Calibrator.recalibrate()`. Reads from `persistence/audit_log.py`
+  (built in Phase 1 for this); since that log format has no unique
+  per-decision ID, ground-truth correlation is documented as the caller's
+  responsibility rather than silently assumed away.
+- `deferguard[conformguard]` extra installs the real `conformguard`
+  package. `deferguard[signals]` is intentionally empty -- **a final,
+  deliberate decision, not a placeholder** (see the comment directly above
+  `signals = []` in `pyproject.toml`, which says so explicitly for anyone
+  tempted to "fix" it later): the signal adapters above are pure
+  computation over values the caller already has, none of them call a
+  model API, so none need `anthropic`/`openai`, and adding those SDKs here
+  would force a heavy, functionally-unused install on every
+  `deferguard[signals]` user. The extra name itself is kept (not removed)
+  as a reserved slot for a genuinely different, not-yet-built future
+  feature -- signal-*extraction* helpers that call a model directly to
+  produce a signal -- whose dependencies belong here if and when that
+  feature is actually built.
+- Docs: `docs/signals_and_integrations.md` (Phase 2 API reference).
+  `docs/choosing_a_confidence_signal.md` updated to point at it instead of
+  its earlier "lands in Phase 2" placeholders.
+- Tests: independently-derived oracles throughout (hand-computed literals
+  for the simple closed-form signal transforms; a genuinely different
+  library call, `numpy.average`, cross-checking `EnsembleVoteSignal`;
+  direct combinatorial binomial-tail summation cross-checking
+  `check_drift`'s p-value against `scipy.stats.binomtest`), each explicitly
+  reasoned about per this project's own testing discipline (see the Phase 1
+  "Fixed" entry below) rather than assumed sufficient.
+
+### Fixed — Phase 2 pre-merge review
+- `tests/unit/test_integrations_conformguard_adapter.py`: removed a
+  vacuous assertion (`assert "conformguard" not in sys.modules or True`,
+  which is `True` regardless of the left operand and therefore checked
+  nothing) that had been left in front of the real check in
+  `TestNoRuntimeConformguardDependency`; the source-inspection loop
+  immediately after it was already doing the actual work and needed no
+  assertion before it.
+- Closed a gap flagged in the Phase 2 acceptance checklist:
+  `test_from_multi_check_result_against_real_class` (and, it turned out,
+  `test_from_wrap_result_against_real_class`, which had the same gap even
+  though the original checklist described it as already round-tripped)
+  constructed a `WrapResult`/`MultiCheckWrapResult` directly via its
+  pydantic constructor instead of actually calling conformguard's
+  `calibrate()`/`wrap()` and `calibrate_multi_check()`/`decide_multi_check()`.
+  Both now round-trip through the real API (150 calibration examples each,
+  comfortably above conformguard's own `hard_minimum_size=100`), confirmed
+  to still skip cleanly without `conformguard` installed and to pass when
+  it is.
+
 ### Added — Phase 1 (core calibration engine + single-signal decisions)
 - `Calibrator` implementing a Bonferroni-corrected, simultaneous
   Clopper-Pearson threshold selection over the selective (act-vs-escalate)
