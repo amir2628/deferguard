@@ -1,0 +1,17 @@
+{
+  "achieved": true,
+  "alpha": 0.1,
+  "calibrated_at": "2026-07-19T08:13:20.674178+00:00",
+  "calibration_hash": "ee78e37e5764b346d883d4764ad826bd1fb1a7dd9edf37d4f5d11f8651e942c4",
+  "method": "crc",
+  "monotonicity": {
+    "inversion_fraction": 0.18181818181818182,
+    "is_monotonic": true,
+    "spearman_pvalue": 8.948761654397188e-36,
+    "spearman_rho": 0.31442731189705825
+  },
+  "n_act": 39,
+  "n_calibration": 1500,
+  "safety_multiplier": 10.0,
+  "threshold": 0.9755329784268204
+}
