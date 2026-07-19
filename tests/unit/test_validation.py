@@ -196,6 +196,109 @@ class TestCheckMonotonicity:
         result = check_monotonicity(signals, correct)
         assert result.message
 
+    def test_tied_signal_block_split_across_bins_is_not_a_false_reversal(self) -> None:
+        """By-construction regression test for the exact mechanism found
+        validating this library against real local models (qwen2.5:7b and
+        gemma3:4b, see docs/real_world_validation.md's "Harder-benchmark
+        validation" section) -- not an independent oracle, a deliberately
+        engineered reproduction of a specific bug mechanism, which is the
+        correct and sufficient kind of check here (same reasoning as the
+        coverage-validation suite's known-distribution tests: the point is
+        to prove a specific, previously-observed failure mode is fixed,
+        not to re-derive check_monotonicity's statistics from scratch).
+
+        Construction: 60 non-tied examples with a real, if noisy, positive
+        signal-correctness relationship, plus 100 examples all tied at
+        signal=1.0 -- with an *uneven* error split by array position
+        purely to mirror the discovered mechanism, not because ties
+        "should" correlate with position. Under the OLD (unfixed) naive
+        equal-frequency binning (n=160, 4 bins of 40), this tied block
+        spans exactly what would be bin2 (2/40 wrong) and bin3 (10/40
+        wrong) -- a real, computed Fisher-exact p=0.013 (<0.1, the
+        significance threshold check_monotonicity uses), which the old
+        code would have reported as a "significant local reversal" even
+        though both bins share the identical signal value and therefore
+        have no real ordinal difference for any threshold to act on. This
+        is demonstrated explicitly below via a local reimplementation of
+        just the naive-binning + Fisher-test steps, not by resurrecting
+        the old (already-removed) buggy code path.
+        """
+        from scipy import stats
+
+        signals_low = np.linspace(0.0, 0.9, 60)
+        correct_low = np.ones(60, dtype=bool)
+        correct_low[:15] = False  # errors concentrated at the low-signal end
+
+        # 100 examples tied at signal=1.0: first 40 (by array position) have
+        # 2 wrong, next 60 have 10 wrong -- exactly reproducing the
+        # magnitude and shape of the real qwen2.5:7b/gemma3:4b finding.
+        correct_tied = np.array([True] * 38 + [False] * 2 + [True] * 50 + [False] * 10)
+        signals = np.concatenate([signals_low, np.ones(100)])
+        correct = np.concatenate([correct_low, correct_tied])
+        assert len(signals) == 160 and len(correct) == 160
+
+        # What the OLD (naive equal-frequency) binning would have done --
+        # reimplemented locally, not by calling removed code, purely to
+        # demonstrate the bug this fix addresses would otherwise fire here.
+        order = np.argsort(signals, kind="stable")
+        sorted_correct = correct[order]
+        naive_bins = np.array_split(np.arange(160), 4)
+        w2 = int((1 - sorted_correct[naive_bins[2]]).sum())
+        n2 = len(naive_bins[2])
+        w3 = int((1 - sorted_correct[naive_bins[3]]).sum())
+        n3 = len(naive_bins[3])
+        _, naive_pvalue = stats.fisher_exact([[w3, n3 - w3], [w2, n2 - w2]], alternative="greater")
+        assert naive_pvalue < 0.1, (
+            "test construction check: the naive (pre-fix) binning must "
+            "actually trip the significance threshold here, or this test "
+            "isn't exercising the bug it claims to."
+        )
+
+        # The actual, current (fixed) function must NOT flag this.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = check_monotonicity(signals, correct)
+
+        assert result.significant_inversions == 0
+        assert result.is_monotonic
+        assert result.spearman_rho > 0
+        # The would-be tie-splitting boundary must have collapsed two bins
+        # into one (4 requested -> 2 actual), rather than keeping 4 bins
+        # with two of them sharing an identical signal mean.
+        assert result.n_bins == 2
+        assert not caught  # no MonotonicityWarning -- this data is genuinely monotonic
+
+    def test_genuine_reversal_alongside_harmless_ties_is_still_caught(self) -> None:
+        """Positive control paired with the test above: the tie-aware
+        binning fix must not become a way to silence real local reversals,
+        only tied-value false positives. By-construction (deliberately
+        engineered, not independently derived) -- same reasoning as above.
+
+        Construction: 40 examples tied at signal=0.3 (a harmless tie that
+        happens to land entirely within one equal-frequency bin under the
+        default binning, so it shouldn't affect anything -- included to
+        prove ties *elsewhere* in the data don't suppress detection of a
+        *real* reversal), plus 120 continuous (no ties), genuinely
+        backwards examples where higher signal means LOWER correctness --
+        a real trend break at genuine value changes, not a tie artifact.
+        """
+        rng = np.random.RandomState(7)
+        signals_tied = np.full(40, 0.3)
+        correct_tied = rng.rand(40) < 0.5
+
+        signals_reversed = np.linspace(0.4, 1.0, 120)
+        true_prob = 1.0 - signals_reversed  # backwards relationship
+        correct_reversed = rng.rand(120) < true_prob
+
+        signals = np.concatenate([signals_tied, signals_reversed])
+        correct = np.concatenate([correct_tied, correct_reversed])
+
+        with pytest.warns(MonotonicityWarning):
+            result = check_monotonicity(signals, correct)
+
+        assert not result.is_monotonic
+        assert result.significant_inversions > 0
+
 
 class TestCheckDistributionShift:
     def test_identical_distributions_no_shift(self) -> None:

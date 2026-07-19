@@ -5,6 +5,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed — core.validation.check_monotonicity false-positive local reversal on tied signal values
+- `check_monotonicity` could flag a false-positive "significant local
+  reversal" when a bin boundary split a group of tied signal values --
+  discovered via real-model validation against `qwen2.5:7b` and
+  `gemma3:4b` (see docs/real_world_validation.md's "Harder-benchmark
+  validation" section). With a coarse or discrete signal (e.g. low-`K`
+  self-consistency), many examples can legitimately share one signal
+  value; the previous strict equal-frequency binning didn't account for
+  this and could split that tied block across a bin boundary, producing
+  two bins with the *same* signal value but different real error rates --
+  which the pairwise reversal test then flagged as a reversal despite
+  there being no actual ordinal signal difference for any threshold to
+  act on. Recomputing both affected models' actual persisted run data
+  through the fixed function: both flip from `is_monotonic=False` to
+  `is_monotonic=True` (`significant_inversions` 1 -> 0 for both) -- the
+  original "not monotonic" verdict for these two models was the bug, not
+  a real property of their signals.
+- Fix: `_tie_safe_bin_indices` (`core/validation.py`) re-bins around tied
+  signal values so a bin boundary never splits a run of identical signal
+  values -- merging what would have been multiple bins into one where
+  necessary, rather than the previous strict equal-frequency split.
+  Behavior for continuous, tie-free signals (the common case, e.g.
+  logprob-derived confidence) is unchanged. Design reasoning (including
+  why re-binning was chosen over excluding tied-boundary pairs from the
+  reversal test) documented in the function's docstring.
+- Tests: `tests/unit/test_validation.py::TestCheckMonotonicity` gained a
+  by-construction regression test reproducing the exact discovered
+  mechanism (confirmed to falsely trip the old naive binning at
+  Fisher-exact p=0.013, confirmed fixed) and a paired positive control
+  proving the fix doesn't suppress genuine local reversals, only
+  tied-value false positives. Confirmed the existing negative-control
+  suite (`tests/coverage_validation/synthetic/test_negative_controls.py::TestBrokenMonotonicity`,
+  which uses a continuous, tie-free synthetic reversal) is unaffected.
+
 ### Added — Phase 2 (pluggable signal adapters + ConformGuard interoperability)
 - `signals.LogprobSignal` -- length-normalized sequence probability
   (`exp(mean(logprobs))`) from token or total log-probabilities.
@@ -83,6 +117,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   comfortably above conformguard's own `hard_minimum_size=100`), confirmed
   to still skip cleanly without `conformguard` installed and to pass when
   it is.
+
+### Added — real-model validation
+- `tests/coverage_validation/live/test_ollama_qa.py` -- opt-in (`@pytest.mark.live`)
+  self-consistency validation against real, locally-running open-weight
+  models via Ollama's HTTP API (stdlib `urllib.request`, no extra
+  dependency), mirroring the existing Anthropic-tier live test's pattern
+  and question format. Skips cleanly if Ollama isn't reachable or a model
+  isn't pulled.
+- `docs/real_world_validation.md` -- real results (not projected) from
+  running that test against 5 models (`qwen2.5:7b`, `llama3.2:3b`,
+  `hermes3:8b`, `gemma3:4b`, `phi4:14b`): 4 of 5 produced a monotonic
+  self-consistency signal and cleanly calibrated; `phi4:14b` did not
+  (Spearman rho=-0.007, p=0.93 -- reported honestly, not hidden).
+- `tests/coverage_validation/live/test_ollama_qa_hard.py` -- a second,
+  harder-difficulty companion benchmark (K=15, 160 harder-but-still-
+  objectively-verifiable questions) built after the easy benchmark's own
+  limitation showed up: every model's calibration sweep certified
+  n_act=160/160 at every alpha, so the sweep never actually demonstrated a
+  real act/escalate split. Also adds a word-boundary correctness check
+  (vs. the easy benchmark's raw substring match), motivated by observing
+  `phi4:14b` ramble into unrelated text after its answer during a pre-run
+  spot-check; the run itself measured 0/160 naive-vs-strict disagreements
+  for every model, reported honestly either way.
+- `docs/real_world_validation.md` -- new "Harder-benchmark validation"
+  section with real per-model results and an easy-vs-hard comparison.
+  Mixed, non-uniform outcome, reported as such: `llama3.2:3b` and
+  `hermes3:8b` both produced a real threshold-dependent act/escalate
+  split while staying monotonic; `qwen2.5:7b` got a real split at looser
+  alphas but lost monotonicity and failed to certify at alpha=0.2;
+  `gemma3:4b` regressed -- lost monotonicity and failed to certify at
+  *any* swept alpha; `phi4:14b` reversed from not-monotonic on the easy
+  benchmark to monotonic on the hard one, producing the largest real split
+  observed in the whole exercise.
 
 ### Added — Phase 1 (core calibration engine + single-signal decisions)
 - `Calibrator` implementing a Bonferroni-corrected, simultaneous
