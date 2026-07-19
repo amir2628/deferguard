@@ -84,6 +84,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to still skip cleanly without `conformguard` installed and to pass when
   it is.
 
+### Added — real-model validation
+- `tests/coverage_validation/live/test_ollama_qa.py` -- opt-in (`@pytest.mark.live`)
+  self-consistency validation against real, locally-running open-weight
+  models via Ollama's HTTP API (stdlib `urllib.request`, no extra
+  dependency), mirroring the existing Anthropic-tier live test's pattern
+  and question format. Skips cleanly if Ollama isn't reachable or a model
+  isn't pulled.
+- `docs/real_world_validation.md` -- real results (not projected) from
+  running that test against 5 models (`qwen2.5:7b`, `llama3.2:3b`,
+  `hermes3:8b`, `gemma3:4b`, `phi4:14b`): 4 of 5 produced a monotonic
+  self-consistency signal and cleanly calibrated; `phi4:14b` did not
+  (Spearman rho=-0.007, p=0.93 -- reported honestly, not hidden).
+
 ### Added — Phase 1 (core calibration engine + single-signal decisions)
 - `Calibrator` implementing a Bonferroni-corrected, simultaneous
   Clopper-Pearson threshold selection over the selective (act-vs-escalate)
