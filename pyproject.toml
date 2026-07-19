@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "deferguard"
+version = "0.1.0"
+description = "Turn any confidence signal into a calibrated act-vs-escalate decision with a distribution-free statistical guarantee."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "DeferGuard contributors" }]
+keywords = [
+    "conformal-prediction",
+    "conformal-risk-control",
+    "learning-to-defer",
+    "human-in-the-loop",
+    "uncertainty-quantification",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pydantic>=2.0",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+signals = ["anthropic>=0.30", "openai>=1.30"]
+conformguard = ["conformguard>=0.1"]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "hypothesis>=6.100",
+]
+
+[project.scripts]
+deferguard = "deferguard.cli.main:app"
+
+[project.urls]
+Homepage = "https://github.com/deferguard/deferguard"
+Documentation = "https://github.com/deferguard/deferguard/tree/main/docs"
+Issues = "https://github.com/deferguard/deferguard/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deferguard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: opt-in tests that call a real model API (requires an API key, not run by default)",
+]
+
+[tool.coverage.run]
+source = ["src/deferguard"]
