@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-07-20
+
 ### Fixed — core.validation.check_monotonicity false-positive local reversal on tied signal values
 - `check_monotonicity` could flag a false-positive "significant local
   reversal" when a bin boundary split a group of tied signal values --

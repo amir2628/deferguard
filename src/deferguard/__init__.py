@@ -11,7 +11,7 @@ from deferguard.core.calibrator import Calibrator, CalibratorNotFittedError
 from deferguard.core.decision import CalibrationExample, DeferDecision
 from deferguard.core.validation import InsufficientCalibrationDataError, MonotonicityWarning
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Calibrator",
