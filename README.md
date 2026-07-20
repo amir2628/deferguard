@@ -30,8 +30,10 @@ DeferGuard is built in phases; each is meant to be fully working and tested befo
 ## Quickstart
 
 ```bash
-pip install -e .   # or, once published: pip install deferguard
+pip install deferguard
 ```
+
+Developing DeferGuard itself, or installing from source instead of PyPI? Use an editable install: `pip install -e .` (see [Development](#development) below).
 
 ```python
 from deferguard import Calibrator, CalibrationExample
