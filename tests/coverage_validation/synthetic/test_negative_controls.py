@@ -18,6 +18,7 @@ import pytest
 from scipy import integrate
 
 from deferguard import Calibrator, CalibrationExample
+from deferguard.core.group_calibrator import GroupCalibrator
 from deferguard.core.validation import (
     MonotonicityWarning,
     check_distribution_shift,
@@ -200,3 +201,119 @@ class TestBrokenMonotonicity:
             "monotonicity is violated -- exactly why the warning in "
             "test_monotonicity_warning_fires matters and must not be ignored."
         )
+
+
+class TestGroupBlindCalibrationViolatesPerGroupCoverage:
+    """Phase 3 negative control (as required by the Phase 3 task spec):
+    deliberately calibrate group-blind (a single marginal ``Calibrator``
+    over pooled data from two different subpopulations) and confirm the
+    per-group coverage failure this causes is real and measurable -- then
+    confirm ``GroupCalibrator``, calibrated on the exact same pooled data
+    but respecting the group partition, does not exhibit it.
+
+    Construction: two subpopulations mixed into one calibration set --
+    "easy" (correctness concentrates sharply at high signal, plentiful
+    data) and "hard" (a much weaker signal-correctness relationship,
+    less data). A marginal Calibrator's single pooled threshold is pulled
+    down by the abundant "easy" data, since the average of the two
+    groups' risks at that threshold can clear alpha even while the "hard"
+    group's OWN true risk, evaluated in isolation, badly violates it --
+    exactly the failure mode Vovk (2012) motivates conditional/Mondrian
+    calibration to fix (see core/group_calibrator.py's module docstring).
+    """
+
+    ALPHA = 0.1
+
+    @staticmethod
+    def _true_prob_easy(signal: np.ndarray) -> np.ndarray:
+        return 1.0 - (1.0 - signal) ** 12.0
+
+    @staticmethod
+    def _true_prob_hard(signal: np.ndarray) -> np.ndarray:
+        # Much weaker signal-correctness relationship than "easy" -- still
+        # monotonic (this is not a monotonicity negative control), just
+        # far noisier.
+        return 1.0 - (1.0 - signal) ** 1.05
+
+    def _make_pooled_data(self) -> list[CalibrationExample]:
+        n_min = derive_minimum_n(self.ALPHA)
+        rng_easy = np.random.default_rng(7)
+        n_easy = int(n_min * 3)
+        signal_easy = rng_easy.uniform(0.0, 1.0, n_easy)
+        correct_easy = rng_easy.uniform(0.0, 1.0, n_easy) < self._true_prob_easy(signal_easy)
+        easy = [
+            CalibrationExample(signal=float(s), correct=bool(c), metadata={"difficulty": "easy"})
+            for s, c in zip(signal_easy, correct_easy)
+        ]
+
+        rng_hard = np.random.default_rng(8)
+        n_hard = int(n_min * 1.5)
+        signal_hard = rng_hard.uniform(0.0, 1.0, n_hard)
+        correct_hard = rng_hard.uniform(0.0, 1.0, n_hard) < self._true_prob_hard(signal_hard)
+        hard = [
+            CalibrationExample(signal=float(s), correct=bool(c), metadata={"difficulty": "hard"})
+            for s, c in zip(signal_hard, correct_hard)
+        ]
+        return easy + hard
+
+    def test_marginal_calibration_falsely_certifies_the_hard_subgroup(self) -> None:
+        pooled_data = self._make_pooled_data()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            marginal = Calibrator(alpha=self.ALPHA).fit(pooled_data)
+        assert marginal.achieved, (
+            "Sanity check: the marginal (group-blind) calibration should "
+            "succeed here -- the violation this test demonstrates is that "
+            "a *successful-looking* marginal certification can still "
+            "silently fail a specific subgroup, which requires the "
+            "marginal fit to actually report success."
+        )
+
+        true_risk_hard = _true_selective_risk(marginal.threshold, self._true_prob_hard)
+        print(
+            f"\nGroup-blind calibration: marginal threshold={marginal.threshold:.4f} "
+            f"'certified' for alpha={self.ALPHA}, but the 'hard' subgroup's true "
+            f"risk in isolation is {true_risk_hard:.4f} "
+            f"({true_risk_hard / self.ALPHA:.1f}x the target)."
+        )
+        assert true_risk_hard > self.ALPHA * 2, (
+            "Expected the marginal threshold to measurably violate the "
+            "'hard' subgroup's true risk -- if it didn't, the two "
+            "subpopulations weren't different enough to demonstrate the "
+            "failure this test exists to catch."
+        )
+
+    def test_group_calibrator_does_not_exhibit_the_same_violation(self) -> None:
+        pooled_data = self._make_pooled_data()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            gc = GroupCalibrator(alpha=self.ALPHA, group_key="difficulty").fit(pooled_data)
+
+        easy_calibrator = gc.calibrator_for("easy")
+        hard_calibrator = gc.calibrator_for("hard")
+
+        if easy_calibrator.achieved:
+            true_risk_easy = _true_selective_risk(easy_calibrator.threshold, self._true_prob_easy)
+            assert true_risk_easy <= self.ALPHA, (
+                "The 'easy' group's own per-group guarantee should hold "
+                "when GroupCalibrator reports it as achieved."
+            )
+
+        if hard_calibrator.achieved:
+            true_risk_hard = _true_selective_risk(hard_calibrator.threshold, self._true_prob_hard)
+            assert true_risk_hard <= self.ALPHA, (
+                "If GroupCalibrator claims the 'hard' group is certified, "
+                "its true risk must actually honor alpha -- unlike the "
+                "marginal calibrator in "
+                "test_marginal_calibration_falsely_certifies_the_hard_subgroup."
+            )
+        else:
+            # Equally acceptable and equally important: honestly declining
+            # to certify the 'hard' group (escalating everything for it)
+            # rather than reusing the marginal calibrator's falsely
+            # "achieved" threshold. This is the concrete difference between
+            # "fails visibly" (an honest achieved=False) and "fails
+            # silently" (the marginal calibrator's achieved=True with a
+            # true risk more than double alpha, demonstrated above).
+            assert hard_calibrator.threshold == math.inf
+

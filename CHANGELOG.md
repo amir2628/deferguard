@@ -5,6 +5,103 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added — Phase 3 (multi-expert routing + conditional coverage)
+- `routing.SegregativityRouter` -- training-free routing of an already-escalated
+  case to a specific expert among several, implementing the segregativity
+  criterion (Eq. 2/3 and the routing rule, including the LAC-vs-APS/RAPS
+  empty-candidate-set branch) from Bary, Macq & Petit, *"No Need for Learning
+  to Defer? A Training-Free Deferral Framework to Multiple Experts through
+  Conformal Prediction"* (arXiv:2509.12573, preprint -- not yet peer-reviewed,
+  cited as such). Zero code coupling with `core.calibrator.Calibrator` --
+  composes as a separate, optional second-stage decision (see
+  `docs/multi_expert_and_conditional_coverage.md`). `add_expert`/`remove_expert`
+  give a concrete, tested form of the paper's "no retraining" claim.
+- `core.GroupCalibrator` -- an error-rate guarantee that holds *within*
+  caller-declared subgroups (`CalibrationExample.metadata`, reserved for
+  exactly this in Phase 1), not just marginally overall. Implements Vovk's
+  conditional ICP / Mondrian conformal prediction mechanism (*"Conditional
+  Validity of Inductive Conformal Predictors,"* ACML 2012 / PMLR 25:475-490,
+  arXiv:1209.2673): partition by a metadata key, calibrate independently
+  within each partition using the *same*, unmodified `Calibrator` -- this
+  needed no new statistical derivation (see `core/group_calibrator.py`'s
+  module docstring for why). Deliberately does not promise coverage over
+  arbitrary after-the-fact subgroups, only the fixed partition declared at
+  fit time, per the impossibility result in Barber, Candès, Ramdas &
+  Tibshirani, *"The Limits of Distribution-Free Conditional Predictive
+  Inference"* (arXiv:1903.04684) -- `decide()` raises `UnknownGroupError` for
+  an undeclared group by default (`unseen_group_policy="pool_all"` is an
+  explicit, documented opt-in to a weaker marginal fallback). Splitting one
+  calibration set across K groups multiplies the total data requirement by
+  roughly K, since each group pays the same `derive_minimum_n` floor a
+  whole-population `Calibrator` would; see the new doc for concrete numbers.
+  **Deferred, not silently dropped**: Ding, Angelopoulos, Bates, Jordan &
+  Tibshirani's clustering approach for many-small-groups (*"Class-Conditional
+  Conformal Prediction with Many Classes,"* NeurIPS 2023, arXiv:2306.09335)
+  is a real, citable mitigation this phase does not implement -- noted as
+  future work in `docs/multi_expert_and_conditional_coverage.md`.
+- Cost-aware calibration -- `Calibrator(alpha=..., max_escalation_rate=...)`
+  respects both the error-rate target and a budget on how often a human gets
+  paged. Purely additive: `max_escalation_rate` defaults to `None`, which
+  preserves every pre-Phase-3 `Calibrator`/`RiskControlMethod` call site's
+  behavior exactly. Mechanism needed no new search algorithm -- an escalation
+  budget translates directly to an extra floor on the existing `min_n_act`
+  parameter. **The conflict case is explicit, not silently resolved**: when
+  alpha is achievable alone but not simultaneously with the budget,
+  `ThresholdResult.conflict=True` and DeferGuard fails closed (escalates
+  everything) exactly like the ordinary "alpha uncertifiable" case, while the
+  guarantee text names the conflict and states what escalation rate alpha
+  alone would have needed. A cost-aware `fit()` call costs roughly double an
+  ordinary one (the search runs twice) -- documented in `core/risk_control.py`.
+- Tests: independent hand-computed oracles throughout (segregativity scores
+  verified by hand against Eq. 2/3, cost-aware conflict/no-conflict cases
+  verified via independent `scipy.stats.beta.ppf` derivations, matching this
+  project's existing testing discipline -- see the Phase 1 "Fixed" entry
+  below). Explicit tied-value edge case tests (segregativity score ties
+  across tie-break modes; a coarse/discrete signal within one
+  `GroupCalibrator` group) given this project's history with the
+  `check_monotonicity` tied-value bug. New negative control
+  (`tests/coverage_validation/synthetic/test_negative_controls.py::TestGroupBlindCalibrationViolatesPerGroupCoverage`):
+  deliberately calibrates group-blind and confirms a real, measurable
+  per-subgroup coverage violation (true risk >2x alpha on a "hard"
+  subpopulation, despite the marginal fit reporting `achieved=True`), then
+  confirms `GroupCalibrator` on the identical data does not exhibit it.
+- Docs: `docs/multi_expert_and_conditional_coverage.md` (Phase 3 API
+  reference). README Roadmap updated.
+
+### Added — Phase 3 real-world validation
+- `docs/phase3_real_world_validation.md` -- real-model validation of all three Phase 3
+  features against 4 of the 5 previously-validated Ollama models (`hermes3:8b` dropped;
+  its profile duplicated `llama3.2:3b`'s). `qwen2.5:7b`/`gemma3:4b` reuse already-persisted
+  hard-benchmark (K=15) data with zero fresh API calls (noted explicitly that this data
+  is from the prior *targeted re-run*, a different stochastic draw than the original
+  published table -- confirmed `select_threshold` is byte-identical pre/post the Phase 3
+  refactor on this data); `llama3.2:3b`/`phi4:14b` needed a fresh K=15 run.
+- `GroupCalibrator`: split each model's 160-example hard-benchmark set into 2 groups
+  (`arithmetic` n=70, `knowledge` n=90 -- the 4 raw categories are individually too small
+  to clear `derive_minimum_n` at any meaningful alpha). Real result, consistent across
+  all 4 models: group-blind (marginal) calibration always reports `achieved=True` while
+  the arithmetic subgroup's real empirical risk is 0.53-1.00 (always far above alpha);
+  `GroupCalibrator` never reproduces this, always honestly declining to certify
+  arithmetic instead.
+- Cost-aware calibration: reused the same data (zero additional API calls). 2 genuine
+  conflicts materialized as predicted (`qwen2.5:7b`, `llama3.2:3b`); 1 predicted conflict
+  (`phi4:14b`) did not materialize -- reported honestly, with the mechanism (the budget
+  floor pushed the search to a different, better threshold) explained, not hidden; 1
+  "uncertifiable regardless of budget" contrast case confirmed (`gemma3:4b`).
+- `SegregativityRouter`: illustrative exercise (not a routing-quality validation --
+  none exists to validate) scoped to the one benchmark category with real answer-space
+  overlap (capitals). Caught and fixed a real methodology bug mid-exercise (naive
+  ASCII-only canonicalization flagged 7/80 questions as "ambiguous"; 3 were
+  diacritic/punctuation/rambling-continuation artifacts of the same correct answer, not
+  real disagreement -- fixed with zero new API calls, corrected to 4/80). Honest
+  finding: in all 4 genuinely-ambiguous cases, segregativity's own restriction step
+  never had enough leave-one-out data to discriminate between 4 high-accuracy experts,
+  so the tie-break rule drove every real routing decision -- reported as a real
+  limitation of the mechanism at this scale, not smoothed over. Explicitly names that
+  the same 4 models play both the candidate-set-generating and expert roles here, which
+  a real deployment would keep separate.
+- README documentation list and this changelog updated accordingly.
+
 ## [0.2.0] - 2026-07-20
 
 ### Fixed — core.validation.check_monotonicity false-positive local reversal on tied signal values

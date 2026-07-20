@@ -185,6 +185,100 @@ class TestInputValidation:
             ConformalRiskControl(n_grid_points=0)
 
 
+class TestCostAwareCalibration:
+    """Hand-computed cases for Phase 3's ``max_escalation_rate``.
+
+    Fixture: the same 20-example ``SIGNALS``/``LOSSES`` as above. At
+    alpha=0.4 (unconstrained, ``min_n_act=1``), the largest passing
+    candidate is n_act=11 (lambda=0.45, escalation rate 1-11/20=0.45).
+
+    Case A -- budget is stricter than the unconstrained optimum but a
+    passing candidate still exists within it: max_escalation_rate=0.3 means
+    n_act >= ceil(0.7*20)=14, so the grid narrows to
+    geomspace(14,20,6)=[14,15,16,17,19,20]. Hand-computed UCBs (via
+    ``scipy.stats.beta.ppf`` at delta=0.4/6, an independent call from a
+    fresh script, not copied from the module under test):
+
+        n_act=14 (lambda=0.30): k=0 -> ucb=0.17587  (PASS)
+        n_act=15 (lambda=0.25): k=0 -> ucb=0.16518  (PASS)
+        n_act=16 (lambda=0.20): k=1 -> ucb=0.24708  (PASS)
+        n_act=17 (lambda=0.15): k=2 -> ucb=0.30915  (PASS)
+        n_act=19 (lambda=0.05): k=4 -> ucb=0.40257  (fail)
+        n_act=20 (lambda=0.00): k=5 -> ucb=0.43943  (fail)
+
+    Largest passing is n_act=17 (escalation rate 1-17/20=0.15), safely
+    within the 0.3 budget -- and different from the unconstrained-alpha
+    optimum (n_act=11), proving the budget floor actually changed the
+    selected threshold, not just accepted the unconstrained answer.
+
+    Case B -- genuine conflict: alpha=0.3 is achievable unconstrained
+    (n_act=11, from ``TestHandComputedThresholds``), but
+    max_escalation_rate=0.1 requires n_act >= ceil(0.9*20)=18, narrowing
+    the grid to [18,19,20], none of which pass at alpha=0.3 (hand-computed:
+    ucb=0.3661, 0.4087, 0.4455 respectively, all > 0.3). This is the
+    conflict case: alpha alone is achievable, the budget is what blocks it.
+    """
+
+    def test_budget_stricter_than_optimum_still_finds_a_passing_candidate(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        result = crc.select_threshold(
+            SIGNALS, LOSSES, alpha=0.4, min_n_act=1, max_escalation_rate=0.3
+        )
+        assert result.achieved
+        assert result.n_act == 17
+        assert result.threshold == pytest.approx(0.15)
+        assert result.corrected_risk == pytest.approx(0.30915, abs=1e-3)
+        assert result.max_escalation_rate == 0.3
+        assert result.conflict is False
+        assert result.alpha_only_achieved is True
+        assert result.alpha_only_n_act == 11  # unconstrained optimum, for comparison
+
+    def test_genuine_conflict_is_flagged_not_silently_resolved(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        result = crc.select_threshold(
+            SIGNALS, LOSSES, alpha=0.3, min_n_act=1, max_escalation_rate=0.1
+        )
+        assert not result.achieved  # fails closed, same as ordinary "uncertifiable"
+        assert result.threshold == math.inf
+        assert result.max_escalation_rate == 0.1
+        assert result.conflict is True  # the diagnosable case: alpha alone WAS achievable
+        assert result.alpha_only_achieved is True
+        assert result.alpha_only_n_act == 11
+
+    def test_uncertifiable_alpha_without_budget_is_not_reported_as_conflict(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        # alpha=0.01 is uncertifiable on this fixture even unconstrained
+        # (see TestDegenerateCases / TestHandComputedThresholds patterns).
+        # Adding a budget on top must not mislabel this as "budget's fault".
+        result = crc.select_threshold(
+            SIGNALS, LOSSES, alpha=0.01, min_n_act=1, max_escalation_rate=0.5
+        )
+        assert not result.achieved
+        assert result.conflict is False
+        assert result.alpha_only_achieved is False
+        assert result.alpha_only_n_act is None
+
+    def test_max_escalation_rate_none_is_unchanged_from_pre_phase3_behavior(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        result = crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, min_n_act=1)
+        assert result.max_escalation_rate is None
+        assert result.conflict is False
+        assert result.alpha_only_achieved is None
+        assert result.alpha_only_n_act is None
+
+    def test_max_escalation_rate_out_of_range_raises(
+        self, crc: ConformalRiskControl
+    ) -> None:
+        with pytest.raises(ValueError, match="max_escalation_rate"):
+            crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, max_escalation_rate=1.5)
+        with pytest.raises(ValueError, match="max_escalation_rate"):
+            crc.select_threshold(SIGNALS, LOSSES, alpha=0.3, max_escalation_rate=-0.1)
+
+
 class TestDegenerateCases:
     def test_all_correct_easily_achieves_loose_alpha(
         self, crc: ConformalRiskControl
