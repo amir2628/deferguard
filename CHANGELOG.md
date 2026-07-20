@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-07-20
+
 ### Added — Phase 3 (multi-expert routing + conditional coverage)
 - `routing.SegregativityRouter` -- training-free routing of an already-escalated
   case to a specific expert among several, implementing the segregativity

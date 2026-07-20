@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deferguard"
-version = "0.2.0"
+version = "0.3.0"
 description = "Turn any confidence signal into a calibrated act-vs-escalate decision with a distribution-free statistical guarantee."
 readme = "README.md"
 license = { text = "Apache-2.0" }
