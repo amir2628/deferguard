@@ -7,23 +7,30 @@ src/deferguard/
 ├── __init__.py             # public API: Calibrator, CalibrationExample, DeferDecision
 ├── core/
 │   ├── calibrator.py       # Calibrator: fit(), decide(), recalibrate(), save()/load()
-│   ├── risk_control.py     # RiskControlMethod interface + the CRC implementation
+│   ├── risk_control.py     # RiskControlMethod interface + the CRC implementation (+ Phase 3 cost-aware search)
 │   ├── decision.py         # CalibrationExample / DeferDecision models + guarantee text
-│   └── validation.py       # minimum-n guard, monotonicity check, exchangeability proxy
+│   ├── validation.py       # minimum-n guard, monotonicity check, exchangeability proxy
+│   └── group_calibrator.py # Phase 3 — GroupCalibrator (per-group Calibrator composition)
 ├── persistence/
 │   ├── state_store.py      # calibration state save/load (JSON)
 │   └── audit_log.py        # append-only decision log (JSON Lines)
 ├── signals/                # Phase 2 — LogprobSignal, JudgeScoreSignal, EnsembleVoteSignal
 ├── integrations/           # Phase 2 — conformguard_adapter.py
 ├── telemetry/              # Phase 2 — drift.py; Phase 4 adds OpenTelemetry export
+├── routing/                # Phase 3 — segregativity.py (SegregativityRouter)
 └── cli/
     └── main.py              # `deferguard calibrate/check/audit/recommend-alpha`
 ```
 
-`core/` has no dependency on `signals/`, `integrations/`, or `telemetry/` in either
-direction — `Calibrator.decide()` accepts a bare `float`. This is deliberate: Phase 2's
-signal adapters and the ConformGuard interop layer are thin converters that produce a
-float and hand it to `core/`, never the reverse.
+`core/` has no dependency on `signals/`, `integrations/`, `telemetry/`, or `routing/` in
+either direction — `Calibrator.decide()` accepts a bare `float`. This is deliberate:
+Phase 2's signal adapters and the ConformGuard interop layer are thin converters that
+produce a float and hand it to `core/`, never the reverse; Phase 3's
+`routing.SegregativityRouter` is a fully separate, optional second-stage decision with
+zero code coupling to `core/` at all (see `docs/multi_expert_and_conditional_coverage.md`).
+`core.group_calibrator.GroupCalibrator` is the one Phase 3 addition that *does* live in
+`core/`, but only as a composition on top of the unmodified, public `Calibrator` class —
+it does not modify `core/calibrator.py`'s own class.
 
 ## The core algorithm: why it isn't a straight port of published CRC
 
@@ -255,12 +262,20 @@ it without a breaking change.
 
 ## Extension points reserved for later phases
 
-- `RiskControlMethod` (in `core/risk_control.py`) is an abstract interface so Phase
-  3's Learn-Then-Test framework — needed once losses become non-monotone or
-  multi-objective (cost + accuracy) — can be added as a second implementation without
-  breaking `Calibrator`'s public API.
+- `RiskControlMethod` (in `core/risk_control.py`) is an abstract interface so a second
+  implementation can be added without breaking `Calibrator`'s public API. Phase 3 used
+  this extensibility for cost-aware calibration (an optional `max_escalation_rate`
+  parameter threaded through the existing `ConformalRiskControl`, not a new class — see
+  `docs/multi_expert_and_conditional_coverage.md`), not for a Learn-Then-Test
+  implementation; LTT (needed for genuinely non-monotone losses) remains a real,
+  reserved future use of this same interface, not something Phase 3 built.
 - `signals/`, `integrations/`, `telemetry/` (implemented in Phase 2 — see
   `docs/signals_and_integrations.md`) stay dependency-free for the base install:
   none of `LogprobSignal`/`JudgeScoreSignal`/`EnsembleVoteSignal` call a model API,
   and `conformguard_adapter.py` duck-types rather than importing `conformguard` at
   runtime. `telemetry/` still has room for Phase 4's OpenTelemetry span export.
+- `routing/` and `core/group_calibrator.py` (implemented in Phase 3 — see
+  `docs/multi_expert_and_conditional_coverage.md`) follow the same dependency-free,
+  additive discipline: `routing.SegregativityRouter` has no dependency on `core/` at
+  all, and `GroupCalibrator` only composes unmodified `Calibrator` instances rather
+  than changing `core/calibrator.py`'s own class.

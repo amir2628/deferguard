@@ -104,6 +104,36 @@ good power/conservatism balance across the tested alpha range without
 being so coarse that reasonable thresholds were skipped over. This is a
 tuning constant, not a mathematical necessity, and is a reasonable target
 for revisiting if the coverage-validation suite's numbers suggest otherwise.
+
+Phase 3 addition: cost-aware calibration (escalation-rate budget)
+------------------------------------------------------------------
+``select_threshold`` accepts an optional ``max_escalation_rate``: a cap on
+the fraction of calibration examples that fall in the "escalate" set at
+the selected threshold. This needs no new statistical machinery -- an
+escalation-rate budget of at most ``b`` is exactly a floor on the act-set
+size, ``n_act >= ceil((1 - b) * n)``, which is the same ``min_n_act``
+parameter this method already accepts for a different reason (see
+``core.validation.min_n_act_floor``). Cost-aware search simply takes the
+larger of the two floors before running the identical grid search.
+
+**The conflict case, made explicit, not silently resolved.** alpha (an
+error-rate target) and ``max_escalation_rate`` (a budget on how often a
+human is paged) are independent constraints and can conflict: the
+smallest act-set that certifies alpha might require escalating more often
+than the budget allows. When ``max_escalation_rate`` is set, this method
+runs the search *twice* -- once unconstrained (to learn whether alpha is
+achievable at all) and once with the budget floor applied (the result
+actually returned) -- roughly doubling the cost of a cost-aware ``fit()``
+call relative to an ordinary one. If the unconstrained search succeeds but
+the budget-constrained one does not, ``ThresholdResult.conflict=True`` and
+``achieved=False``: DeferGuard fails closed (escalates everything) exactly
+like the ordinary "alpha uncertifiable" case, rather than silently
+exceeding the escalation budget to hit alpha, or silently exceeding alpha
+to respect the budget. ``alpha_only_n_act`` (the act-set size that *would*
+have certified alpha, ignoring the budget) is surfaced on conflict so the
+caller can see concretely what escalation rate would be needed and make an
+informed choice -- raise alpha, loosen the budget, or collect more data --
+instead of an opaque full-escalation fallback.
 """
 
 from __future__ import annotations
@@ -144,14 +174,42 @@ class ThresholdResult:
     guaranteed (with probability >= 1 - alpha over the calibration draw)
     to be an honest upper bound."""
 
+    max_escalation_rate: float | None = None
+    """Echoes the ``max_escalation_rate`` argument this result was computed
+    with. ``None`` when cost-aware calibration was not requested -- the
+    remaining cost-aware fields below are only meaningful when this is set."""
+
+    conflict: bool = False
+    """True iff alpha was achievable on its own but not simultaneously with
+    ``max_escalation_rate`` -- see the module docstring's "conflict case"
+    section. When True, ``achieved`` is False (fail closed), and
+    ``alpha_only_n_act``/``alpha_only_achieved`` describe what alpha alone
+    would have required."""
+
+    alpha_only_achieved: bool | None = None
+    """Whether alpha was certifiable when ignoring the escalation budget.
+    ``None`` when ``max_escalation_rate`` was not requested (this field was
+    never computed, to avoid doubling the cost of an ordinary call)."""
+
+    alpha_only_n_act: int | None = None
+    """The act-set size that would have certified alpha, ignoring the
+    escalation budget -- only populated when ``max_escalation_rate`` was
+    requested. Lets a caller facing ``conflict=True`` see concretely what
+    escalation rate alpha alone would have needed."""
+
 
 class RiskControlMethod(ABC):
     """Interface for a threshold-selection method with a risk guarantee.
 
-    Kept abstract so Phase 3's Learn-Then-Test (LTT) framework -- needed
-    once losses are non-monotone or multi-objective (cost + accuracy) --
-    can be added as a second implementation without changing
-    ``core.calibrator.Calibrator``'s public API.
+    Kept abstract so a second implementation can be added without changing
+    ``core.calibrator.Calibrator``'s public API. Phase 3 used this
+    extensibility for cost-aware calibration (``max_escalation_rate``,
+    threaded through the existing ``ConformalRiskControl`` rather than a
+    new class -- see the module docstring's "cost-aware calibration"
+    section). A Learn-Then-Test (LTT) implementation -- needed once losses
+    become genuinely non-monotone or multi-objective in a way cost-aware
+    calibration's simple floor-translation can't express -- remains a real,
+    reserved future use of this same interface, not something built here.
     """
 
     @abstractmethod
@@ -161,6 +219,7 @@ class RiskControlMethod(ABC):
         losses: np.ndarray,
         alpha: float,
         min_n_act: int = 1,
+        max_escalation_rate: float | None = None,
     ) -> ThresholdResult:
         """Select a threshold controlling the target risk at level alpha.
 
@@ -181,6 +240,14 @@ class RiskControlMethod(ABC):
             act set); the real practical floor on calibration-set size is
             ``core.validation.derive_minimum_n``, applied to the *total*
             calibration size before this method is ever called.
+        max_escalation_rate:
+            Optional cap on the fraction of calibration examples that fall
+            in the "escalate" set at the selected threshold (Phase 3
+            cost-aware calibration -- see the module docstring). ``None``
+            (default) preserves this method's original behavior exactly.
+            Implementations that support this must document the conflict
+            behavior when alpha and the budget can't both be satisfied
+            (see ``ThresholdResult.conflict``).
         """
         raise NotImplementedError
 
@@ -208,6 +275,7 @@ class ConformalRiskControl(RiskControlMethod):
         losses: np.ndarray,
         alpha: float,
         min_n_act: int = 1,
+        max_escalation_rate: float | None = None,
     ) -> ThresholdResult:
         if signals.shape != losses.shape:
             raise ValueError("signals and losses must have the same shape")
@@ -220,6 +288,67 @@ class ConformalRiskControl(RiskControlMethod):
         if n == 0:
             raise ValueError("cannot select a threshold from zero examples")
 
+        if max_escalation_rate is None:
+            return self._search(signals, losses, alpha, min_n_act, n)
+
+        if not (0.0 <= max_escalation_rate <= 1.0):
+            raise ValueError(
+                f"max_escalation_rate must be in [0, 1], got {max_escalation_rate}"
+            )
+
+        # See module docstring's "cost-aware calibration" section: an
+        # escalation budget of at most `b` is exactly a floor on the
+        # act-set size, n_act >= ceil((1-b)*n) -- the same min_n_act this
+        # method already accepts for a different reason. Run twice: once
+        # unconstrained (to know whether alpha is achievable at all, for
+        # the conflict diagnosis below), once with the budget floor
+        # applied (the result actually used).
+        alpha_only = self._search(signals, losses, alpha, min_n_act, n)
+        min_n_act_budget = math.ceil((1.0 - max_escalation_rate) * n)
+        combined_min_n_act = max(min_n_act, min_n_act_budget)
+        budget_constrained = self._search(signals, losses, alpha, combined_min_n_act, n)
+
+        alpha_only_achieved = alpha_only.achieved
+        alpha_only_n_act = alpha_only.n_act if alpha_only.achieved else None
+
+        if budget_constrained.achieved:
+            return ThresholdResult(
+                threshold=budget_constrained.threshold,
+                achieved=True,
+                n_act=budget_constrained.n_act,
+                empirical_risk=budget_constrained.empirical_risk,
+                corrected_risk=budget_constrained.corrected_risk,
+                max_escalation_rate=max_escalation_rate,
+                conflict=False,
+                alpha_only_achieved=alpha_only_achieved,
+                alpha_only_n_act=alpha_only_n_act,
+            )
+
+        # Budget-constrained search failed. Fail closed (escalate
+        # everything) either way, but distinguish *why*: `conflict=True`
+        # means alpha was achievable on its own and the budget is what
+        # blocked it -- a genuine, diagnosable tradeoff, not "not enough
+        # data/signal for alpha at all".
+        return ThresholdResult(
+            threshold=math.inf, achieved=False, n_act=0,
+            empirical_risk=math.nan, corrected_risk=math.nan,
+            max_escalation_rate=max_escalation_rate,
+            conflict=alpha_only_achieved,
+            alpha_only_achieved=alpha_only_achieved,
+            alpha_only_n_act=alpha_only_n_act,
+        )
+
+    def _search(
+        self,
+        signals: np.ndarray,
+        losses: np.ndarray,
+        alpha: float,
+        min_n_act: int,
+        n: int,
+    ) -> ThresholdResult:
+        """The original (pre-Phase-3), budget-unaware grid search. Kept as
+        a private helper so cost-aware calibration can run it twice (see
+        ``select_threshold``) without duplicating the search logic."""
         min_n_act = max(min_n_act, 1)
         if min_n_act > n:
             return ThresholdResult(

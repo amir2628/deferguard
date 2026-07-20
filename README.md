@@ -16,7 +16,7 @@ It is **not** an LLM router, **not** a guardrail/moderation heuristic library, a
 
 ## Status
 
-Phase 1 (core calibration engine) and Phase 2 (pluggable signal adapters + ConformGuard interoperability) are done — see `CHANGELOG.md` for what's implemented and [Roadmap](#roadmap) below for what's next.
+Phase 1 (core calibration engine), Phase 2 (pluggable signal adapters + ConformGuard interoperability), and Phase 3 (multi-expert routing + conditional coverage) are done — see `CHANGELOG.md` for what's implemented and [Roadmap](#roadmap) below for what's next.
 
 ## Roadmap
 
@@ -24,7 +24,7 @@ DeferGuard is built in phases; each is meant to be fully working and tested befo
 
 - **Phase 1 — core calibration engine (done)**: `Calibrator` with `.fit()`, `.decide()`, `.save()`/`.load()`, `.recalibrate()`; local persistence; a CLI to calibrate, check coverage, and audit past decisions; the coverage-validation suite and negative controls described below; explicit assumption checks (monotonicity, minimum-n, an exchangeability-shift proxy).
 - **Phase 2 — pluggable signal adapters + ConformGuard interoperability (done)**: a `signals` module (`LogprobSignal`, `JudgeScoreSignal`, `EnsembleVoteSignal` using linear opinion pooling across multiple agents); a ConformGuard adapter converting a real `WrapResult` / `MultiCheckWrapResult` decision into a DeferGuard signal; drift monitoring that tracks the live "act" error rate once delayed ground truth is available and warns when recalibration may be due; `deferguard[signals]` / `deferguard[conformguard]` install extras. See [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md).
-- **Phase 3 — multi-expert routing + conditional coverage**: extend from binary act/escalate to routing to a specific expert or queue, training-free (no per-expert retraining required); group/conditional coverage guarantees that hold within subgroups (e.g. per language, per topic), not just in aggregate; cost-aware calibration that respects both an error-rate target and a budget on how often a human can be paged.
+- **Phase 3 — multi-expert routing + conditional coverage (done)**: `routing.SegregativityRouter`, implementing Bary, Macq & Petit's training-free segregativity criterion (arXiv:2509.12573) to route an escalated case to a specific expert without retraining; `core.GroupCalibrator`, giving an error-rate guarantee that holds *within* caller-declared subgroups (Vovk 2012's conditional/Mondrian conformal prediction, arXiv:1209.2673), not just marginally overall; cost-aware calibration (`Calibrator(..., max_escalation_rate=...)`) respecting both an error-rate target and an escalation-rate budget, with an explicit, non-silent conflict signal when the two can't both be satisfied. See [`docs/multi_expert_and_conditional_coverage.md`](docs/multi_expert_and_conditional_coverage.md).
 - **Phase 4 — monitoring integrations, federation, streaming recalibration**: OpenTelemetry span export of every decision for existing observability tools like Phoenix or Langfuse (not a competing dashboard); optional streaming/online recalibration for high-volume, fast-drifting deployments; optional, opt-in shared/federated calibration sets across teams.
 
 ## Quickstart
@@ -75,6 +75,8 @@ recommend_alpha(n=500)   # -> the tightest alpha your 500 examples can honestly 
 ```
 
 or from the CLI: `deferguard recommend-alpha 500`. `Calibrator.fit()` raises `InsufficientCalibrationDataError` (with this same suggestion baked into the message) rather than silently producing a threshold that isn't backed by enough data.
+
+Splitting your data across subgroups with `GroupCalibrator` (Phase 3) multiplies this requirement by roughly the number of groups — see [`docs/multi_expert_and_conditional_coverage.md`](docs/multi_expert_and_conditional_coverage.md#how-much-data-do-you-need-per-group) for the specific numbers.
 
 ## Coverage validation
 
@@ -149,6 +151,7 @@ math behind `EnsembleVoteSignal` (with the paper equation it implements) are in
 - [`docs/understanding_the_guarantee.md`](docs/understanding_the_guarantee.md) — what the guarantee promises, what it doesn't, and what "training-conditional" means
 - [`docs/choosing_a_confidence_signal.md`](docs/choosing_a_confidence_signal.md) — what makes a signal usable, and common pitfalls
 - [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md) — Phase 2 API reference: `signals`, `integrations.conformguard_adapter`, `telemetry.drift`
+- [`docs/multi_expert_and_conditional_coverage.md`](docs/multi_expert_and_conditional_coverage.md) — Phase 3 API reference: `routing.SegregativityRouter`, `core.GroupCalibrator`, cost-aware calibration
 - [`docs/real_world_validation.md`](docs/real_world_validation.md) — real self-consistency validation against 5 locally-running open-weight models via Ollama, on both an easy and a deliberately harder benchmark; includes models where the signal wasn't monotonic, a model that lost calibratability entirely on the harder set, and one whose monotonicity reversed between the two runs
 
 ## References

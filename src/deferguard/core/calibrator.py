@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,7 @@ class Calibrator:
         method: str = "crc",
         safety_multiplier: float = DEFAULT_SAFETY_MULTIPLIER,
         audit_log_path: str | Path | None = None,
+        max_escalation_rate: float | None = None,
     ) -> None:
         if not (0.0 < alpha < 1.0):
             raise ValueError(f"alpha must be in (0, 1), got {alpha}")
@@ -69,9 +71,19 @@ class Calibrator:
             raise ValueError(
                 f"Unknown method {method!r}; available methods: {sorted(_METHOD_REGISTRY)}"
             )
+        if max_escalation_rate is not None and not (0.0 <= max_escalation_rate <= 1.0):
+            raise ValueError(
+                f"max_escalation_rate must be in [0, 1], got {max_escalation_rate}"
+            )
         self.alpha = alpha
         self.method = method
         self.safety_multiplier = safety_multiplier
+        # Phase 3 cost-aware calibration: optional cap on the escalation
+        # rate, in addition to the alpha error-rate target -- see
+        # core.risk_control's module docstring for the mechanism and the
+        # conflict behavior when alpha and this budget can't both be
+        # satisfied. None (default) preserves pre-Phase-3 behavior exactly.
+        self.max_escalation_rate = max_escalation_rate
         self._risk_control: RiskControlMethod = _METHOD_REGISTRY[method]()
         self._audit_log = AuditLog(audit_log_path) if audit_log_path else None
 
@@ -95,6 +107,14 @@ class Calibrator:
         threshold if the set is too small for ``alpha``. Warns via
         ``MonotonicityWarning`` (does not raise) if higher signal does not
         empirically correlate with higher correctness.
+
+        If ``max_escalation_rate`` was set at construction, this runs the
+        cost-aware search in ``core.risk_control``, which searches the grid
+        twice (once unconstrained, once budget-constrained) to be able to
+        report a genuine alpha-vs-budget conflict rather than silently
+        resolving it -- roughly doubling this call's cost relative to
+        ordinary (budget-less) fitting. See ``core.risk_control``'s module
+        docstring for the full mechanism.
         """
         n = len(calibration_set)
         check_minimum_n(n, self.alpha, self.safety_multiplier)
@@ -114,7 +134,8 @@ class Calibrator:
         # are hopeless regardless of how clean the data is.
         min_n_act = min_n_act_floor(self.alpha)
         result = self._risk_control.select_threshold(
-            signals, losses, self.alpha, min_n_act=min_n_act
+            signals, losses, self.alpha, min_n_act=min_n_act,
+            max_escalation_rate=self.max_escalation_rate,
         )
 
         self._threshold = result.threshold
@@ -154,11 +175,23 @@ class Calibrator:
             )
 
         action = "act" if signal >= self._threshold else "escalate"
+
+        # Phase 3 cost-aware calibration: achieved escalation rate is only
+        # meaningful when the threshold was actually certified.
+        escalation_rate = None
+        if self._achieved and self.max_escalation_rate is not None:
+            escalation_rate = 1.0 - (self._n_act / self._n_calibration)
+
+        threshold_result = self._threshold_result
         guarantee = render_guarantee(
             alpha=self.alpha,
             n_calibration=self._n_calibration,
             calibrated_at=self._calibrated_at,
             achieved=bool(self._achieved),
+            max_escalation_rate=self.max_escalation_rate,
+            escalation_rate=escalation_rate,
+            conflict=bool(threshold_result.conflict) if threshold_result else False,
+            alpha_only_n_act=threshold_result.alpha_only_n_act if threshold_result else None,
         )
         decision = DeferDecision(
             action=action,
@@ -168,6 +201,8 @@ class Calibrator:
             n_calibration=self._n_calibration,
             guarantee=guarantee,
             calibrated_at=self._calibrated_at,
+            max_escalation_rate=self.max_escalation_rate,
+            escalation_rate=escalation_rate,
         )
         if self._audit_log is not None:
             self._audit_log.append(decision)
@@ -238,7 +273,7 @@ class Calibrator:
 
     def to_state_dict(self) -> dict[str, Any]:
         self._require_fitted()
-        return {
+        state = {
             "alpha": self.alpha,
             "method": self.method,
             "safety_multiplier": self.safety_multiplier,
@@ -255,6 +290,15 @@ class Calibrator:
                 "inversion_fraction": self._monotonicity_check.inversion_fraction,
             },
         }
+        # Phase 3 cost-aware calibration: persisted so a loaded calibrator's
+        # decide() can still render the specific conflict diagnosis (see
+        # render_guarantee) rather than falling back to the generic
+        # uncertified-alpha message once the conflict detail is gone.
+        if self.max_escalation_rate is not None:
+            state["max_escalation_rate"] = self.max_escalation_rate
+            state["conflict"] = bool(self._threshold_result.conflict)
+            state["alpha_only_n_act"] = self._threshold_result.alpha_only_n_act
+        return state
 
     def save(self, path: str | Path) -> None:
         """Persist calibration state to a local JSON file. No network dependency."""
@@ -273,6 +317,7 @@ class Calibrator:
             method=state["method"],
             safety_multiplier=state["safety_multiplier"],
             audit_log_path=audit_log_path,
+            max_escalation_rate=state.get("max_escalation_rate"),
         )
         calibrator._threshold = state["threshold"]
         calibrator._achieved = state["achieved"]
@@ -289,4 +334,15 @@ class Calibrator:
             inversion_fraction=mono["inversion_fraction"],
             message="(reconstructed from saved state; per-bin detail not persisted)",
         )
+        if calibrator.max_escalation_rate is not None:
+            calibrator._threshold_result = ThresholdResult(
+                threshold=state["threshold"],
+                achieved=state["achieved"],
+                n_act=state["n_act"],
+                empirical_risk=math.nan,
+                corrected_risk=math.nan,
+                max_escalation_rate=calibrator.max_escalation_rate,
+                conflict=state.get("conflict", False),
+                alpha_only_n_act=state.get("alpha_only_n_act"),
+            )
         return calibrator
