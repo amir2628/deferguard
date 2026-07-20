@@ -153,6 +153,7 @@ math behind `EnsembleVoteSignal` (with the paper equation it implements) are in
 - [`docs/signals_and_integrations.md`](docs/signals_and_integrations.md) — Phase 2 API reference: `signals`, `integrations.conformguard_adapter`, `telemetry.drift`
 - [`docs/multi_expert_and_conditional_coverage.md`](docs/multi_expert_and_conditional_coverage.md) — Phase 3 API reference: `routing.SegregativityRouter`, `core.GroupCalibrator`, cost-aware calibration
 - [`docs/real_world_validation.md`](docs/real_world_validation.md) — real self-consistency validation against 5 locally-running open-weight models via Ollama, on both an easy and a deliberately harder benchmark; includes models where the signal wasn't monotonic, a model that lost calibratability entirely on the harder set, and one whose monotonicity reversed between the two runs
+- [`docs/phase3_real_world_validation.md`](docs/phase3_real_world_validation.md) — real-model validation of `GroupCalibrator`, cost-aware calibration, and `SegregativityRouter` against 4 of the same local models; includes a real per-subgroup coverage violation that `GroupCalibrator` avoids, a genuine cost-aware conflict case, and an honestly-reported case where `SegregativityRouter`'s real-model exercise turned out less informative than hoped
 
 ## References
 

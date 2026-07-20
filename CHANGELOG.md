@@ -68,6 +68,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Docs: `docs/multi_expert_and_conditional_coverage.md` (Phase 3 API
   reference). README Roadmap updated.
 
+### Added — Phase 3 real-world validation
+- `docs/phase3_real_world_validation.md` -- real-model validation of all three Phase 3
+  features against 4 of the 5 previously-validated Ollama models (`hermes3:8b` dropped;
+  its profile duplicated `llama3.2:3b`'s). `qwen2.5:7b`/`gemma3:4b` reuse already-persisted
+  hard-benchmark (K=15) data with zero fresh API calls (noted explicitly that this data
+  is from the prior *targeted re-run*, a different stochastic draw than the original
+  published table -- confirmed `select_threshold` is byte-identical pre/post the Phase 3
+  refactor on this data); `llama3.2:3b`/`phi4:14b` needed a fresh K=15 run.
+- `GroupCalibrator`: split each model's 160-example hard-benchmark set into 2 groups
+  (`arithmetic` n=70, `knowledge` n=90 -- the 4 raw categories are individually too small
+  to clear `derive_minimum_n` at any meaningful alpha). Real result, consistent across
+  all 4 models: group-blind (marginal) calibration always reports `achieved=True` while
+  the arithmetic subgroup's real empirical risk is 0.53-1.00 (always far above alpha);
+  `GroupCalibrator` never reproduces this, always honestly declining to certify
+  arithmetic instead.
+- Cost-aware calibration: reused the same data (zero additional API calls). 2 genuine
+  conflicts materialized as predicted (`qwen2.5:7b`, `llama3.2:3b`); 1 predicted conflict
+  (`phi4:14b`) did not materialize -- reported honestly, with the mechanism (the budget
+  floor pushed the search to a different, better threshold) explained, not hidden; 1
+  "uncertifiable regardless of budget" contrast case confirmed (`gemma3:4b`).
+- `SegregativityRouter`: illustrative exercise (not a routing-quality validation --
+  none exists to validate) scoped to the one benchmark category with real answer-space
+  overlap (capitals). Caught and fixed a real methodology bug mid-exercise (naive
+  ASCII-only canonicalization flagged 7/80 questions as "ambiguous"; 3 were
+  diacritic/punctuation/rambling-continuation artifacts of the same correct answer, not
+  real disagreement -- fixed with zero new API calls, corrected to 4/80). Honest
+  finding: in all 4 genuinely-ambiguous cases, segregativity's own restriction step
+  never had enough leave-one-out data to discriminate between 4 high-accuracy experts,
+  so the tie-break rule drove every real routing decision -- reported as a real
+  limitation of the mechanism at this scale, not smoothed over. Explicitly names that
+  the same 4 models play both the candidate-set-generating and expert roles here, which
+  a real deployment would keep separate.
+- README documentation list and this changelog updated accordingly.
+
 ## [0.2.0] - 2026-07-20
 
 ### Fixed — core.validation.check_monotonicity false-positive local reversal on tied signal values
