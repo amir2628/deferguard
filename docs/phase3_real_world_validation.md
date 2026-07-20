@@ -34,10 +34,15 @@ on disk (noted explicitly where that's the case).
   `gemma3:4b` (vs. 0.539) -- both still comfortably monotonic, same qualitative story,
   just a different specific sample. This is not a discrepancy or a bug, and before
   reusing the file I checked that DeferGuard's own `select_threshold` logic is
-  byte-identical to its pre-Phase-3 version on this data (confirmed by running both the
-  pre-Phase-3 and current code against the same file: identical `achieved`/`threshold`/
-  `n_act` at alpha in {0.3, 0.25, 0.2}) -- the refactor for cost-aware calibration
-  introduced no regression.
+  byte-identical to its pre-Phase-3 version on this data (identical `achieved`/
+  `threshold`/`n_act`/`corrected_risk` across a 5-point alpha sweep) -- the refactor for
+  cost-aware calibration introduced no regression. This check is a reproducible,
+  runnable artifact, not a one-off claim:
+  [`scripts/verify_phase3_risk_control_no_regression.py`](../scripts/verify_phase3_risk_control_no_regression.py)
+  loads the pre-Phase-3 implementation directly from git history and re-runs the
+  comparison against the same in-repo fixture always, plus every real live-run file
+  present locally (including `llama3.2:3b`/`phi4:14b` this time, gathered later in this
+  same round -- all four models confirmed identical, not just the two mentioned here).
 - **Fresh data gathered for this round:** `llama3.2:3b` and `phi4:14b`'s hard-benchmark
   (K=15) raw per-question data (2,400 API calls each, same benchmark and methodology as
   `test_ollama_qa_hard.py`, saved via that file's own `_save_raw_results`), plus a new,
