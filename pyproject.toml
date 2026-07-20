@@ -59,9 +59,9 @@ dev = [
 deferguard = "deferguard.cli.main:app"
 
 [project.urls]
-Homepage = "https://github.com/deferguard/deferguard"
-Documentation = "https://github.com/deferguard/deferguard/tree/main/docs"
-Issues = "https://github.com/deferguard/deferguard/issues"
+Homepage = "https://github.com/amir2628/deferguard"
+Documentation = "https://github.com/amir2628/deferguard/tree/main/docs"
+Issues = "https://github.com/amir2628/deferguard/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/deferguard"]
