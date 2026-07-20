@@ -1,0 +1,62 @@
+name: Publish to PyPI
+
+# Publishing happens only when a version tag is pushed (e.g. v0.3.0) -- not
+# on every push to main. Uses PyPI Trusted Publishing (OIDC): no API
+# token/secret is stored or referenced anywhere in this file. The PyPI
+# project's trusted publisher settings and the "pypi" GitHub environment
+# below must be configured on PyPI's side and in this repo's settings
+# before this workflow can actually publish; until then, the build/check
+# job still runs and still gates a bad tag from reaching that point.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build + twine
+        run: pip install build twine
+
+      - name: Version-consistency check (tag vs. pyproject.toml)
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PROJECT_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "Tag version:     $TAG_VERSION"
+          echo "pyproject.toml:  $PROJECT_VERSION"
+          if [ "$TAG_VERSION" != "$PROJECT_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME (version $TAG_VERSION) does not match pyproject.toml's version ($PROJECT_VERSION). Refusing to publish a mismatched or accidental tag."
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: twine check (validates metadata -- malformed classifiers, non-rendering long_description, etc.)
+        run: twine check dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build-and-check
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # required for PyPI Trusted Publishing (OIDC) -- no token/secret needed
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
